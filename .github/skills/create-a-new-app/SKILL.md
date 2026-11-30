@@ -56,9 +56,13 @@ panel power/reset requirements, not generic `M5Unified` boilerplate.
   pass those exact values to `lv_display_create()`. Both ESP32 hardware and the
   native SDL simulator run at `468 × 468`; avoid assuming hardcoded offsets
   without verifying on native captures.
-- Keep `LV_BUILD_EXAMPLES` and `LV_BUILD_DEMOS` set to `0` in both
+- Keep `LV_BUILD_EXAMPLES` and `LV_BUILD_DEMOS` set to `0`, keep
+  `#define LV_DEF_REFR_PERIOD 16` (~60 Hz refresh/input responsiveness) in both
   `include/esp32/lv_conf.h` and `include/native/lv_conf.h`, and keep
   `LV_COLOR_FORMAT_RGB565` on the ESP32 target.
+- Cache static dial backdrops and ghost layers once in PSRAM buffers, precompute
+  polygon edge normals instead of running per-pixel `sqrtf()`, and use even-aligned
+  `lv_obj_invalidate_area()` partial redraws (`LcdFastKey`) for fast sub-second counters.
 - Allocate two partial render buffers (48 scan lines), preferring PSRAM and
   falling back to internal 8-bit-capable RAM.
 - In the flush callback, send the RGB565 area through
@@ -77,8 +81,11 @@ panel power/reset requirements, not generic `M5Unified` boilerplate.
    stale source exclusions for non-existent files).
 2. Keep pure state, parsing, and formatting logic in `src/watch/` independent
    of Arduino, `M5Unified`, and LVGL so `--qa-tests` compiles natively.
-3. Keep hardware APIs in `src/hw/` and `src/main_esp32.cpp`; make UI toggles
-   update the display immediately rather than waiting for periodic polling.
+3. Keep hardware APIs in `src/hw/` and `src/main_esp32.cpp`; boost CPU to `240 MHz`
+   before UI updates, use instant `wasPressed()` / short-release input handlers
+   (never stalling primary UI on multi-click timers), route TLS/HTTP fetches to a
+   Core 0 task (`WiFi.mode(WIFI_OFF)` between 5-minute sync bursts), and keep
+   Bluetooth disabled by default unless needed.
 4. Test both configured and offline/unconfigured behavior; display explicit
    unavailable markers instead of invented data.
 5. Follow `build-test-flash-stopwatch` and verify physical screen visibility on a

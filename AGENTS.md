@@ -18,7 +18,27 @@ This repository is a production-ready hardware + desktop-QA starter template for
    - `include/watch_config.h` is gitignored. Never commit Wi-Fi passwords or personal coordinates.
    - Password fields exported via JSON must always be masked (`wifi_set: true/false`).
 
-## 2. Reusable Platform Modules vs App Modules
+## 2. Performance, Rendering & Radio Standards
+
+Follow these verified ESP32-S3 optimizations in every new app so animations, centisecond counters, and buttons stay instant:
+
+1. **LVGL Pacing & Partial-Area Canvas Rendering (`include/*/lv_conf.h`, `src/ui/watch_face.cpp`)**:
+   - Keep `#define LV_DEF_REFR_PERIOD 16` (`~60 Hz`) in both `include/esp32/lv_conf.h` and `include/native/lv_conf.h` (never revert to `33` ms).
+   - Bake static dial chrome, ghost wireframes, bevels, and empty grid outlines once into a cached PSRAM backdrop buffer (`s_lcd_static_buf`), copy active dirty regions cleanly, and avoid per-pixel `sqrtf()` calls inside software polygon/segment rasterizers (precompute outward edge unit normals once per polygon).
+   - Use a compact state cache key (`LcdFastKey`) + `lv_obj_invalidate_area()` with **even `CO5300` coordinates** for fast-ticking fields (e.g., `66 × 50 px = 6.6 KB` inline Chrono centiseconds / seconds) instead of reflushing the full `312 × 230` canvas at high frame rates.
+   - Use tight loop pacing (`kFastUiRefreshMs = 20` ms, `delay(1)`) while running fast counters/timers, relaxing to `200` ms on static clock views and `1000` ms in AOD.
+2. **Instant Button & Touch Latency (`src/main_esp32.cpp`)**:
+   - Always boost CPU to `240 MHz` (`mark_user_activity()` -> `set_cpu_mhz(240)`) **before** rendering mode transitions so updates never rasterize at `80 MHz` idle.
+   - Set fast button thresholds (`setDebounceThresh(8)`, `setHoldThresh(380)`) and avoid `wasSingleClicked()` / `wasDoubleClicked()` (which stall waiting `_msecHold` after release):
+     - Use `wasPressed()` (`0 ms` lag) for Mode cycles, Chrono/Timer Start-Pause, and alarm/timer silence.
+     - When short taps and holds share one button (e.g., Clock Forecast / `CASIo` test, System Subpage / Hold Action), trigger short actions on `wasReleased() && !wasReleasedAfterHold()` and consume `wasPressed()` when waking AOD/silencing alarms.
+     - Route secondary shortcuts (`LAP`, Timer Reset, Alarm `+1H`/`+5M`) to direct **touchscreen zones** (`on_row3_tapped`) rather than multi-click button timeouts.
+3. **Zero-Stall Radios (BLE OFF & Core-0 5-Minute Wi-Fi/SNTP Bursts)**:
+   - Keep Bluetooth/NimBLE disabled unless explicitly required (`~82 KB` extra internal DRAM stays free and avoids RF coexistence jitter).
+   - **Never** run blocking `WiFiClientSecure` / `HTTPClient` calls on Core 1 (`loop()`): pin TLS/HTTP fetches to a Core 0 FreeRTOS task (`stack=8192`).
+   - Run Wi-Fi in periodic duty-cycled bursts (`kWifiSyncIntervalMs = 5 min`), waiting for **both** background API completion and a genuine SNTP callback (`sntp_set_time_sync_notification_cb` / `SNTP_SYNC_STATUS_COMPLETED`, calling `setenv("TZ", ..., 1); tzset();` at boot — never trusting `getLocalTime() >= 2020` alone across warm resets), then tear down `WiFi.disconnect(true); WiFi.mode(WIFI_OFF)` unless the Web Portal is active.
+
+## 3. Reusable Platform Modules vs App Modules
 
 Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across new StopWatch apps, and replace/customize `src/watch/*`, `src/ui/*`, and `quick-reference.html`:
 
@@ -35,7 +55,7 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
 | **Firmwares** | `src/main_esp32.cpp`, `src/main_native.cpp` | Hardware orchestrator vs desktop SDL simulator + QA shots | **Customize** handlers |
 | **Owner HTML Hub** | `quick-reference.html` | Printable QRC + Web Serial/HTTP Configurator + Live Logs | **Customize** per app |
 
-## 3. Mandatory Verification Loop
+## 4. Mandatory Verification Loop
 
 1. Always verify logic and layout natively before touching hardware:
    ```powershell
@@ -50,7 +70,7 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    pio run -e m5stack-stopwatch -t upload --upload-port COM3
    ```
 
-## 4. Included Agent Skills (`.github/skills/`)
+## 5. Included Agent Skills (`.github/skills/`)
 
 Read relevant skills before modifying matching subsystems:
 - `create-a-new-app` · `m5stack-stopwatch-display-bringup` · `design-stopwatch-layout`

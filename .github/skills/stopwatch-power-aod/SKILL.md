@@ -48,5 +48,13 @@ Throttle PMIC I2C polling to ~1 Hz (`1000 ms`) so I2C bus bandwidth stays clear 
 
 ## 3. Adaptive CPU Frequency Scaling
 
-- Scale CPU to `240 MHz` only during active bursts: stopwatch/timer ticking, Wi-Fi HTTP requests, active web portal, or within 4 s of user input.
+- Scale CPU to `240 MHz` only during active bursts: stopwatch/timer ticking, Wi-Fi HTTP requests, active web portal, or within 4 s of user input (boost **before** UI redraw on button/touch events).
 - Scale CPU to `80 MHz` during idle clock or AOD (`setCpuFrequencyMhz(80)`).
+
+## 4. Radio Duty Cycling & SNTP Time Sync
+
+- **Bluetooth OFF by Default**: Unless your app explicitly requires BLE peripherals, omit BLE/NimBLE initialization cleanly. Keeping BLE off recovers ~80 KB internal SRAM (`~252 KB` free DRAM idle) and eliminates radio coexistence latency.
+- **Core-0 Non-Blocking 5-Minute Wi-Fi Bursts (`WIFI_STA -> Sync -> WIFI_OFF`)**:
+  - Trigger Wi-Fi connection bursts on boot, after network config changes, and on a 5-minute interval (`kWifiSyncIntervalMs = 300000`) rather than keeping `Wi-Fi` connected continuously.
+  - Pin `WiFiClientSecure` / `HTTPClient` HTTPS fetches to a **Core 0** FreeRTOS task (`xTaskCreatePinnedToCore(..., 0)`, stack `8192`) so TLS handshakes never freeze Core 1 buttons or Chrono centiseconds.
+  - Call `setenv("TZ", tz, 1); tzset();` at boot, register `sntp_set_time_sync_notification_cb(...)` (`<esp_sntp.h>`) before `configTzTime()`, and require `sntp_packet_received` / `sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED` (with a `~5 s` timeout fallback) before updating `M5.Rtc` and running `WiFi.disconnect(true); WiFi.mode(WIFI_OFF)`. **Pitfall**: Never treat `getLocalTime() >= 2020` alone as proof of NTP completion—warm resets preserve stale POSIX epochs and would sleep Wi-Fi before SNTP arrives.

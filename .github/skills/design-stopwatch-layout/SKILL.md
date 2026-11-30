@@ -14,9 +14,9 @@ LVGL rendering budget.
 
 - Read `src/ui/watch_face.cpp`, `src/ui/watch_face.h`, `src/main_native.cpp`,
   and `src/hw/device_display.cpp` before changing the layout.
-- The hardware panel reports `468 × 468`; the native preview is `466 × 466`.
-  Center a `466 × 466` container inside `parent` (`lv_obj_center(face)`) rather
-  than assuming `(0, 0)` top-left alignment on hardware.
+- The hardware panel reports `468 × 468`; the native preview also runs at `468 × 468`.
+  Keep coordinates inside the `468 × 468` dial cleanly centered around `(234, 234)`
+  rather than relying on arbitrary offsets without verifying on native captures.
 - Preserve the working `M5Unified`, IO-expander, PSRAM, LVGL flush, and tick
   paths. A visual redesign must not change hardware bring-up.
 - Inventory every required value and interaction first: time/date, weekdays,
@@ -89,7 +89,7 @@ configuration, or secrets to external tools.
    deterministically.
 2. Run the native preview and generate connected, alternate-format, and offline
    screenshots (`tools\qa_native.ps1` or `--qa-shots`).
-3. Inspect every `466 × 466` image at 1:1 scale for clipped circular edges,
+3. Inspect every `468 × 468` image at 1:1 scale for clipped circular edges,
    ring intersections, overlapping labels, low contrast, pill vertical centering,
    and dynamic string overflow.
 4. Check all content states: unknown time, 12/24-hour time (leading-zero blanking
@@ -103,9 +103,26 @@ configuration, or secrets to external tools.
    [build-test-flash-stopwatch](../build-test-flash-stopwatch/SKILL.md) and
    inspect the actual device display after a cold power cycle.
 
+## 6. Rendering Speed & Fast Partial Redraws
+
+- Set `#define LV_DEF_REFR_PERIOD 16` (`~60 Hz`) in both
+  `include/esp32/lv_conf.h` and `include/native/lv_conf.h`.
+- **Bake static canvas layers once**: Pre-render chrome rings, bezels, hollow
+  ghost `8` segments, and inactive progress borders into cached PSRAM buffers
+  (`s_lcd_static_buf`), copying the baked background and drawing only lit shapes.
+- **No per-pixel `sqrtf()` in polygon rasterizers**: Precompute outward unit
+  edge normals once per polygon (`fill_convex_poly`) and write opaque `uint16_t`
+  spans directly using 32-bit fills where possible.
+- **Dirty-rect partial canvas invalidation**: For high-frequency ticks (Chrono
+  centiseconds, Timer centiseconds, clock seconds), track a full dynamic key
+  (`LcdFastKey` covering mode, run state, telemetry, weather hash, AOD) so when
+  only the small counter strip changes, you patch and call
+  `lv_obj_invalidate_area()` on its tight **even-aligned `CO5300` box** rather
+  than flushing the whole canvas every frame.
+
 ## Acceptance checklist
 
-- [ ] Centered `466 × 466` composition cleanly fits both `466 × 466` and `468 × 468`.
+- [ ] Centered `468 × 468` composition cleanly fits the native preview and ESP32 panel.
 - [ ] Every required feature, mode indicator, and button hint is visible and clear.
 - [ ] Zero bounding-box overlaps and zero inner-dial-ring collisions.
 - [ ] Worst-case strings and offline/warning states remain crisp and unclipped.

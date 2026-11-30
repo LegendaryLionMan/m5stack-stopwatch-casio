@@ -33,3 +33,12 @@ Use this skill when adding speaker audio, vibration feedback, or motion gestures
   - **Step counter**: Hysteresis trigger (`hp > 0.30f` armed -> `hp < 0.08f` step), cadence gate `[260 ms .. 1400 ms]`, requiring 2 consecutive rhythmic steps before counting so picking up the watch from a desk yields `0` false steps.
   - **Wrist Shake Gesture** (e.g. hands-free Chrono lap): Detect 2 sharp peaks (`fabsf(hp) > 1.30f`) spaced `90–480 ms` apart with a `1800 ms` cooldown so normal walking never misfires.
   - **Wrist Tilt-to-Wake**: Track orientation transitioning from lowered/tilted-away (`az < 0.45f` held `>= 350 ms`) to face-up viewing (`az > 0.72f` and `hypot(ax, ay) < 0.70f`) with a `2200 ms` cooldown.
+
+## 4. Low-Latency Physical Buttons & Touchscreen Zones
+
+- Tune `M5.BtnA` / `M5.BtnB` in `setup()`: `setDebounceThresh(8)` and `setHoldThresh(380)`.
+- **Avoid `wasSingleClicked()` / `wasDoubleClicked()` for primary UI actions**: `M5Unified` click detection waits `_msecHold` (`380–500 ms`) after release before reporting a single click, making buttons feel sluggish.
+- Call `mark_user_activity(now)` -> `set_cpu_mhz(240)` **first** inside `handle_buttons()` before rendering the new screen/mode.
+- Use `wasPressed()` (`0 ms` lag) for Mode cycles, Chrono Start/Pause, Timer Start/Pause, and alarm/timer silence.
+- When a short tap shares a button with `wasHold()`, use `M5.BtnB.wasReleased() && !M5.BtnB.wasReleasedAfterHold()` (with a press-consumed flag when waking AOD or silencing ringing alarms) instead of `wasSingleClicked()`.
+- Map secondary shortcuts (Chrono Lap, Timer Reset, Alarm `+1H`/`+5M`) directly onto intuitive **touchscreen zones** (`on_row3_tapped`) rather than multi-click button timeouts.
