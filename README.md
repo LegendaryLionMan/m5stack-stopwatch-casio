@@ -1,102 +1,183 @@
-# Casio-inspired M5Stack StopWatch face
+<p align="center">
+  <img src="docs/header-banner.png" alt="CASIO F-91W Classic Watch Face for M5Stack StopWatch (ESP32-S3)" width="100%">
+</p>
 
-A classic LCD-style digital watch face for the M5Stack StopWatch (`ESP32-S3R8`).
-It uses a dual-target PlatformIO / LVGL 9 setup that keeps the watch data model
-and UI independent of device APIs so all core logic and visual checks run
-deterministically on desktop before flashing hardware.
+<h1 align="center">Casio F-91W Smart Watch Face for M5Stack StopWatch</h1>
 
-The face renders a full-screen pure-black dial with an electric cobalt-blue chamfered octagonal Casio F-91W canopy, warm reflective LCD (`#CDD3CB`) with Casio electroluminescent (`EL`) cyan backlight glow (`#4CE0EC`), beveled hexagonal seven-segment `HH:MM` with hollow ghost `8` outlines and inline smaller `SS` digits (`24H` badge), 14-segment weekday/date strip, 3-cell battery gauge with charging lightning bolt, hourly chime bell indicator, relative humidity, Wi-Fi RSSI and BLE + BMI270 step-counter wings, sunrise/sunset/wind telemetry, a 24-segment hour bar, and a bottom lunar phase + Celsius (`°C`) temperature pill + multi-color WMO weather icon. In addition to Clock and Stopwatch (`Chrono` with 5 rolling lap splits, wrist-shake split, and a `.00` bullseye celebration fanfare), the watch includes a Daily Wake Alarm (`ALARM` mode with battery-sleep RTC wakeup), Pomodoro Countdown Timer (`1m`, `3m`, `5m`, `25m`) with optional 8-bit chiptune melody, Night Quiet Hours (`23:00–06:59`), a hold-right-button Casio `"CASIo"` LCD segment-test Easter egg, a 3-subpage System view (Diagnostics, 24-line RAM `LogRing`, SoftAP/Web Portal info), and an ultra-low-OPR AMOLED Always-On Display (`AOD`) + USB-safe light-sleep mode.
+<p align="center">
+  A responsive, retro LCD-inspired digital watch face and everyday utility firmware built for the <strong>M5Stack StopWatch (ESP32-S3R8 · 468×468 AMOLED)</strong> — combining authentic F-91W charm, ~49 FPS stopwatch centiseconds, live local weather &amp; astronomy, wrist motion controls, and a browser-based Setup Hub.
+</p>
 
-See [AGENTS.md](AGENTS.md) when cloning this repository as an **AI-ready template** for new M5Stack StopWatch apps, and [quick-reference.html](quick-reference.html) for the dedicated all-in-one wearer hub (printable **Quick Reference Card**, **Web Serial / Wi-Fi Watch Configurator**, and **Live Telemetry & Logs Console**). Developer build, architecture, provisioning APIs, and flashing workflows live below.
+<p align="center">
+  <a href="https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-e8b642?style=for-the-badge" alt="Release v1.0.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2a78f4?style=for-the-badge" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/hardware-M5Stack%20StopWatch%20(ESP32--S3)-0f1b2e?style=for-the-badge" alt="ESP32-S3">
+  <img src="https://img.shields.io/badge/UI-LVGL%209.6%20%2B%20M5GFX-137f8e?style=for-the-badge" alt="LVGL 9">
+</p>
 
-## Visual QA gallery
+<p align="center">
+  <a href="#screen-elements-map">Screen Map</a> ·
+  <a href="#watch-modes-at-a-glance">Watch Modes</a> ·
+  <a href="#everyday-controls">Controls</a> ·
+  <a href="#quick-setup-no-coding-required">Web Setup Hub</a> ·
+  <a href="#quick-start-for-developers">Quick Start</a> ·
+  <a href="#versioning--releases">Releases</a>
+</p>
 
-| Clock | Stopwatch (EL Backlight) | Timer | AMOLED AOD |
-| :---: | :---: | :---: | :---: |
-| ![Clock](qa_screenshots/01_connected.png) | ![Stopwatch EL](qa_screenshots/03_stopwatch_el.png) | ![Timer](qa_screenshots/04_timer.png) | ![AOD](qa_screenshots/06_aod_dim.png) |
+---
 
-## Project structure
+## Screen Elements Map
 
-- `AGENTS.md`: top-level template guide for coding AI agents (hardware invariants, reusable vs app layers, mandatory verification loop).
-- `src/app/watch_app.h`: clean reusable `WatchApp` lifecycle interface (`on_start`, `on_tick`, `on_button`, `on_touch`, `on_shake`, `on_sleep`, `on_wake`, `on_exit`) for future swipe carousels and launchers.
-- `src/watch/watch_state.h`, `src/watch/watch_state.cpp`: date/time validation, lunar phase math, WMO weather code labels, Open-Meteo JSON parser (`current`, `hourly`, `daily`), `ChronoSession` lap/bullseye helpers, `CountdownTimer`, Daily Alarm & Quiet-Hours math, 24-entry RAM `LogRing`, and `WatchConfig` JSON serializer/validator with password masking.
-- `src/ui/watch_face.h`, `src/ui/watch_face.cpp`: LVGL 9 PSRAM-backed `468×468` Casio F-91W hybrid chrome with precomputed edge normals, boot-prebaked Normal/EL static backdrop pool (`s_lcd_static_pool`), pre-rasterized PSRAM `0–9`/`-`/` ` hero+sec digit sprite cache (`DigitSpriteCache`), selective `-O2` hot rasterizers (`WATCH_HOT_FN`), multi-rect even-aligned `PartialRectList` invalidation (`MM:SS`, colon, `sec`/`cs`, Row-4 bar blocks), unchanged-label/style skip (`compute_outer_ui_sig` + `UiStyleCache`), dirty-cached wings/lunar bay, Daily Alarm, Chrono + Laps, Timer, System subpages, AMOLED dim AOD screen, `"CASIo"` segment test, and EL glow.
-- `src/hw/device_display.h`, `src/hw/device_display.cpp`: StopWatch internal I2C (`SDA 47` / `SCL 48`), `M5IOE1` panel power pins (`gpio4`, `gpio5`, `gpio8`), `M5Unified`, PSRAM/internal LVGL draw buffers, flush, and touch input.
-- `src/hw/device_feedback.h`, `src/hw/device_feedback.cpp`: non-blocking `M5IOE1` vibration haptics, `ES8311` + `AW8737A` speaker tone sequencer (classic piezo + 8-bit chiptune fanfares), and `BMI270` 22 Hz wrist-raise tilt detector, double-impulse shake detector, and cadence-filtered step counter.
-- `src/hw/device_power.h`, `src/hw/device_power.cpp`: `M5PM1` battery/VBUS voltage & charging telemetry, adaptive `80/240 MHz` CPU clock control, and USB-safe `esp_light_sleep_start()` waking on `GPIO 1/2` buttons or armed Alarm RTC timer.
-- `src/hw/device_storage.h`, `src/hw/device_storage.cpp`: NVS `Preferences` runtime persistence (`casio_cfg`) layered cleanly over `watch_config.h` defaults (`WATCH_DEFAULT_CITY`), 3-strike boot-loop Safe Mode guard (`casio_boot`), and `esp_core_dump` flash summary inspection/erasure.
-- `src/hw/device_portal.h`, `src/hw/device_portal.cpp`: always-on `115200 baud` USB JSON line protocol (`@JSON:{...}` replies) plus on-demand SoftAP captive portal (`WATCH_AP_PREFIX` / `192.168.4.1`) and CORS REST API (`/api/status`, `/api/config`, `/api/logs`, `/api/scan`, `/api/action`).
-- `src/main_esp32.cpp`: ESP32-S3 firmware orchestrator featuring 1 KB HWCDC serial buffers, instant `wasPressed()` / short-release input handlers, Row-3 touch quick actions, BLE disabled (`~250 KB` idle DRAM), Core-0 background Open-Meteo HTTPS tasks + SNTP-gated 5-minute Wi-Fi bursts, `M5PM1` telemetry (`getBatteryVoltage`, `getVBUSVoltage`, `isCharging`), adaptive `80/240 MHz` CPU scaling, `lv_timer_handler()` adaptive idle/AOD loop yield, CO5300 AOD, and USB-safe battery `esp_light_sleep_start()` waking on `GPIO 1`/`2`.
-- `src/main_native.cpp`: SDL2 simulator (`--qa-tests`, `--qa-shots`, live GUI).
-- `include/watch_config.h.example`, `include/open_meteo_root_ca.h`, `include/esp32/lv_conf.h`, `include/esp32/lv_attr_esp32.h`, `include/native/lv_conf.h`, `include/perf_bench.h`: configuration, CA cert, trimmed LVGL RGB565/A8 formats + IRAM hot handler attributes (`lv_attr_esp32.h`), and compile-time gated microsecond benchmark hooks (`STOPWATCH_BENCH=0` in release).
-- `src/hw/perf_bench.cpp` and `tools/bench_hw.py`: on-device `esp_timer_get_time()` A/B profiler (active only on `m5stack-stopwatch-bench`) and automated `COM` port benchmark runner (`idle_clock`, `chrono_running`, `mode_el_burst`).
-- `tools/qa_native.ps1` and `qa_screenshots/`: deterministic visual QA runner and checked-in PNG references.
+Everything you see on the main **Clock Mode (Live)** screen at a glance:
 
-## Reusable project skills
+<p align="center">
+  <img src="docs/screen-elements-map.png" alt="Annotated Clock Mode Screen Elements Map showing all 12 dial elements" width="100%">
+</p>
 
-Workspace skills under `.github/skills/`:
+---
 
-- [Create a new app](.github/skills/create-a-new-app/SKILL.md): project structure, model/UI separation, and implementation sequence.
-- [Display bring-up](.github/skills/m5stack-stopwatch-display-bringup/SKILL.md): StopWatch-specific `M5IOE1`, I2C, `CO5300` AMOLED, `M5Unified`, and LVGL setup.
-- [Design a watch layout](.github/skills/design-stopwatch-layout/SKILL.md): circular/inner-ring clearances, overlap checks, font measurements, and QA.
-- [Power, AOD & sleep](.github/skills/stopwatch-power-aod/SKILL.md): `M5PM1` telemetry, `#000000` burn-in-safe AOD, adaptive CPU, and USB-safe light sleep on `GPIO 1/2`.
-- [Sensors, audio & haptics](.github/skills/stopwatch-sensors-haptics/SKILL.md): non-blocking `ES8311` speaker chimes, `M5IOE1` vibration motor, and `BMI270` tilt/shake/steps.
-- [Provisioning, NVS & safe mode](.github/skills/stopwatch-provisioning-nvs/SKILL.md): `Preferences` config, `esp_core_dump` crash guard, Web Serial JSON, and SoftAP portal (safe pre-AP scanning).
-- [User QRC & HTML hub](.github/skills/stopwatch-user-qrc/SKILL.md): dual-audience QRC rules + 3-tab Web Serial / HTTP configurator template.
-- [Maintain documentation](.github/skills/maintain-stopwatch-docs/SKILL.md): automatic change-to-doc sync triggers across `README.md`, `quick-reference.html`, `AGENTS.md`, and skills.
-- [Build, test, and flash](.github/skills/build-test-flash-stopwatch/SKILL.md): repeatable native QA, device build, upload, and physical acceptance checks.
-- [Diagnose a black screen](.github/skills/diagnose-stopwatch-black-screen/SKILL.md): serial log capture, reset/exception interpretation, and recovery verification.
+## Watch Modes at a Glance
 
-## Build and preview (native)
+Press the **Left Button (`BtnA`)** at any time to cycle through all five modes, or tap the glass to trigger the cyan Electroluminescent (**EL**) backlight glow:
 
-Requires PlatformIO Core, Python 3, SDL2 at the MSYS2 UCRT64 paths configured
-in `platformio.ini`, and Windows PowerShell (`powershell.exe`) for `tools\qa_native.ps1`.
+| Clock (+3H Storm Forecast) | Stopwatch (EL Glow + Laps) | Pomodoro Countdown Timer |
+| :---: | :---: | :---: |
+| <img src="qa_screenshots/02_forecast_3h.png" width="220" alt="Clock 3H Forecast"> | <img src="qa_screenshots/03_stopwatch_el.png" width="220" alt="Stopwatch EL"> | <img src="qa_screenshots/04_timer.png" width="220" alt="Pomodoro Timer"> |
+| **CLOCK**: 24H time, `%RH`, sun times, wind/rain, lunar sphere, and `NOW/+3H/+6H/+12H` weather. | **CHRONO**: ~49 FPS `MM:SS.cs` centiseconds, 5 rolling lap splits, wrist-shake lap, `.00` fanfare. | **TIMER**: Quick `1m`, `3m`, `5m`, `25m` countdowns with finish clock (`END`) & chiptune alert. |
+
+| Daily Wake Alarm | System Status (3 Pages) | Always-On Display (AOD) |
+| :---: | :---: | :---: |
+| <img src="qa_screenshots/08_alarm.png" width="220" alt="Daily Alarm"> | <img src="qa_screenshots/05_system_diag.png" width="220" alt="System Diagnostics"> | <img src="qa_screenshots/06_aod_dim.png" width="220" alt="AMOLED Dim AOD"> |
+| **ALARM**: Daily `HH:MM` wake chime with quiet hours (`23:00–06:59`) & battery light-sleep RTC wake. | **SYSTEM**: Page 1 battery/RAM/CPU/IMU health, Page 2 24-entry event log, Page 3 Wi-Fi Hotspot portal. | **AOD**: Ultra-low-power `#000000` burn-in-safe dim screen before battery light sleep. |
+
+---
+
+## Everyday Controls
+
+| Input | Clock Mode | Alarm Mode | Chrono Mode | Timer Mode | System Mode |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Left Button (`BtnA`)** | Next mode (`ALARM`) | Next mode (`CHRONO`) | Next mode (`TIMER`) | Next mode (`SYSTEM`) | Back to `CLOCK` |
+| **Right Button Tap (`BtnB`)** | Step weather (`NOW → +3H → +6H → +12H`) | Toggle Alarm `ON / OFF` | **0 ms** instant `Start / Pause` | **0 ms** instant `Start / Pause` | Next page (`1/3 → 2/3 → 3/3`) |
+| **Right Button Hold (~0.4s)** | Trigger `"CASIo"` LCD test | `+15m` quick adjust | Reset to `00:00.00` | Cycle preset (`1m/3m/5m/25m`) | Mute audio (Pg1) / Clear logs (Pg2) / Toggle Hotspot (Pg3) |
+| **Tap Main Glass** | Toggle cyan EL backlight | Toggle cyan EL backlight | Toggle cyan EL backlight | Toggle cyan EL backlight | Toggle cyan EL backlight |
+| **Tap Lower Row-3 Band** | Toggle EL backlight | Left: `+1H` · Right: `+5M` | Record / cycle `LAP 1..5` | Reset countdown timer | Toggle EL backlight |
+| **Wrist Motion (`BMI270`)** | Raise wrist to wake AOD & light dial | Raise wrist to wake | Flick wrist to record a Lap Split | Raise wrist to wake | Raise wrist to wake |
+
+> When a **Daily Alarm** or **Timer** is ringing, pressing either button or tapping anywhere on the screen silences it immediately.
+
+---
+
+## Quick Setup (No Coding Required)
+
+Open **[`quick-reference.html`](quick-reference.html)** directly in Chrome or Edge to manage your watch:
+
+1. **Print or keep the Quick Reference Card** (Tab 1) — clean visual map and wearer cheat-sheet with zero developer jargon.
+2. **Configure over USB or Wi-Fi** (Tab 2) — set your **City label**, **GPS coordinates** (for Open-Meteo weather & sunrise/sunset), **POSIX timezone**, **Wi-Fi credentials**, **Alarm time**, **Hourly chime / Night Quiet Hours**, and **AOD/Sleep timers** (saved persistently in NVS flash).
+   - **USB Cable**: click **USB Link (Chrome/Edge)** (`115200 baud`).
+   - **Phone Hotspot**: hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to launch `CASIO-SW-XXXX` and browse `http://192.168.4.1`.
+3. **Inspect Live Telemetry & Event Logs** (Tab 3) — monitor battery mV, USB VBUS, Wi-Fi RSSI, step count, heap DRAM/PSRAM, trigger buzzer/LCD tests, and view the 24-entry RAM `LogRing`.
+
+---
+
+## Quick Start for Developers
+
+### Prerequisites
+
+- [PlatformIO Core](https://platformio.org/) (`pio`)
+- Python 3 (and `pyserial` for `tools/bench_hw.py` / COM checks)
+- For the desktop preview simulator (`[env:native]`): MSYS2 UCRT64 **SDL2** at `C:/msys64/ucrt64` + Windows PowerShell (`powershell.exe`)
+
+### Build, Test & Flash
 
 ```powershell
+# 1. Run deterministic unit tests + SDL screenshot regression checks
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
+
+# 2. Launch interactive 468x468 desktop simulator
 pio run -e native
-.\.pio\build\native\program.exe --qa-tests
-.\.pio\build\native\program.exe --qa-shots qa_screenshots
 .\.pio\build\native\program.exe
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
-```
 
-In the interactive simulator:
-
-- **A** (Left button): cycle mode (`CLOCK` → `ALARM` → `CHRONO` → `TIMER` → `SYSTEM`).
-- **B** (Right button): instant Chrono/Timer Start-Pause (`0 ms` press trigger) or Forecast / Alarm ON-OFF / System Subpage `1/3 -> 2/3 -> 3/3`.
-- **S**: cycle Alarm minutes +5m (Alarm), record/cycle Chrono Lap Split (Chrono), or cycle Timer Preset (Timer).
-- **R**: cycle Alarm hour +1h (Alarm) or reset Stopwatch / Timer.
-- **Click / Touch** (or **L**): toggle Casio EL cyan backlight (on ESP32 hardware, tapping the lower Row-3 telemetry band also triggers Chrono Laps, Timer Reset, and Alarm `+1H`/`+5M`).
-- **O**: toggle simulated AMOLED Always-On Display (AOD) preview.
-- **P**: capture `watch_face.bmp` in the working directory.
-- **Esc**: quit the simulator.
-
-On ESP32 hardware, **Bluetooth is disabled** and **Wi-Fi wakes every 5 minutes** in a non-blocking background burst (NTP + Open-Meteo sync on Core 0) before turning the radio off between updates.
-
-When intentionally changing `src/ui/watch_face.cpp`, inspect regenerated
-captures at 1:1 scale first, then update checked-in PNG references and verify:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1 -UpdateReferences
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
-```
-
-## Device build and flash (ESP32-S3)
-
-Keep `board_build.arduino.memory_type = qio_opi` in `platformio.ini`; OPI PSRAM
-is required by the StopWatch `CO5300` AMOLED framebuffer.
-
-```powershell
+# 3. Prepare local build defaults (gitignored) and flash ESP32-S3 StopWatch
 if (-not (Test-Path include\watch_config.h)) {
     Copy-Item include\watch_config.h.example include\watch_config.h
 }
-pio device list
-pio run -e m5stack-stopwatch
 pio run -e m5stack-stopwatch -t upload --upload-port COM3
 pio device monitor -p COM3 -b 115200
 ```
 
-When tuning performance optimizations, flash the isolated benchmark build (`-D STOPWATCH_BENCH=1`, compiled out of `m5stack-stopwatch` production builds), capture a baseline and A/B diff with `tools/bench_hw.py`, then re-flash the clean `m5stack-stopwatch` release target when done:
+---
+
+## Technical Deep Dive (Expandable)
+
+<details>
+<summary><strong>1. Architecture, Reusable Template Structure &amp; AI Agent Skills</strong></summary>
+
+This repository also serves as a clean starter template for building new **M5Stack StopWatch (`ESP32-S3R8`)** apps while preserving display bring-up, USB-safe battery sleep, NVS crash protection, and deterministic desktop QA. See [AGENTS.md](AGENTS.md) for non-negotiable hardware invariants.
+
+| Layer | Files | Purpose |
+| :--- | :--- | :--- |
+| **Agent Guide** | [`AGENTS.md`](AGENTS.md) | Hardware invariants (`M5IOE1`, `qio_opi`, USB sleep guard), perf rules & doc gate |
+| **App Interface** | [`src/app/watch_app.h`](src/app/watch_app.h) | Lifecycle hooks (`on_start`, `on_tick`, `on_button`, `on_touch`, `on_shake`, `on_sleep`, `on_wake`, `on_exit`) |
+| **Pure Model** | [`src/watch/watch_state.h`](src/watch/watch_state.h), [`watch_state.cpp`](src/watch/watch_state.cpp) | Date/lunar/weather JSON math, `ChronoSession`, `CountdownTimer`, Alarm &amp; `LogRing` |
+| **Watch Face UI** | [`src/ui/watch_face.h`](src/ui/watch_face.h), [`watch_face.cpp`](src/ui/watch_face.cpp) | PSRAM-backed `468×468` LVGL 9 dial, pre-baked digit sprites, multi-rect partial redraws |
+| **Display & Touch** | [`src/hw/device_display.h`](src/hw/device_display.h), [`device_display.cpp`](src/hw/device_display.cpp) | `M5IOE1` power rails (`gpio4/5/8`), `CO5300` AMOLED QSPI flush, PSRAM LVGL buffers |
+| **Audio, Haptics, IMU** | [`src/hw/device_feedback.h`](src/hw/device_feedback.h), [`device_feedback.cpp`](src/hw/device_feedback.cpp) | Non-blocking `M5IOE1` vibe, `ES8311` + `AW8737A` tones/chiptune, `BMI270` tilt/shake/steps |
+| **Power & Sleep** | [`src/hw/device_power.h`](src/hw/device_power.h), [`device_power.cpp`](src/hw/device_power.cpp) | `M5PM1` telemetry, adaptive `80/240 MHz` CPU scaling, USB-safe `GPIO 1/2` light sleep |
+| **Storage & Guard** | [`src/hw/device_storage.h`](src/hw/device_storage.h), [`device_storage.cpp`](src/hw/device_storage.cpp) | NVS `Preferences` persistence (`casio_cfg`), 3-strike Safe Mode, `esp_core_dump` inspection |
+| **Portal & Serial** | [`src/hw/device_portal.h`](src/hw/device_portal.h), [`device_portal.cpp`](src/hw/device_portal.cpp) | `115200 baud` `@JSON` CLI + SoftAP captive portal (`192.168.4.1`) &amp; CORS REST API |
+| **Firmwares** | [`src/main_esp32.cpp`](src/main_esp32.cpp), [`src/main_native.cpp`](src/main_native.cpp) | ESP32-S3 runtime orchestrator vs native SDL2 desktop simulator &amp; QA runner |
+| **Profiling & QA** | [`tools/bench_hw.py`](tools/bench_hw.py), [`tools/qa_native.ps1`](tools/qa_native.ps1) | Hardware COM benchmark runner (`STOPWATCH_BENCH=1`) + PNG pixel-exact QA suite |
+
+#### Included Agent Skills (`.github/skills/`)
+
+- [Create a new app](.github/skills/create-a-new-app/SKILL.md) · [Display bring-up](.github/skills/m5stack-stopwatch-display-bringup/SKILL.md) · [Design a watch layout](.github/skills/design-stopwatch-layout/SKILL.md)
+- [Power, AOD &amp; sleep](.github/skills/stopwatch-power-aod/SKILL.md) · [Sensors, audio &amp; haptics](.github/skills/stopwatch-sensors-haptics/SKILL.md) · [Provisioning, NVS &amp; safe mode](.github/skills/stopwatch-provisioning-nvs/SKILL.md)
+- [User QRC &amp; HTML hub](.github/skills/stopwatch-user-qrc/SKILL.md) · [Maintain documentation](.github/skills/maintain-stopwatch-docs/SKILL.md) · [Build, test, and flash](.github/skills/build-test-flash-stopwatch/SKILL.md) · [Diagnose a black screen](.github/skills/diagnose-stopwatch-black-screen/SKILL.md)
+
+</details>
+
+<details>
+<summary><strong>2. Hardware Performance Optimizations &amp; Measured ESP32-S3 Benchmarks</strong></summary>
+
+Measured directly on `M5Stack StopWatch (ESP32-S3)` over `COM3` with `tools/bench_hw.py` (`STOPWATCH_BENCH=1` in `m5stack-stopwatch-bench`, compiled out cleanly in `m5stack-stopwatch`):
+
+| Workload | Baseline | Optimized (`v1.0.0`) | Improvement |
+| :--- | :--- | :--- | :--- |
+| **`idle_clock`** | `5.0 FPS` · Draw `432 us` · LVGL `314 us` · LoopMax `44.0 ms` | **`1.0 FPS`** (exact 1 Hz ticks) · Draw **`104 us`** · LVGL **`13 us`** · LoopMax **`4.9 ms`** | **-75.9% Draw · -95.9% LVGL · -88.8% LoopMax** (`0` spurious label flushes) |
+| **`chrono_running`** | `43.3 FPS` (`4` full draws) · Draw `3135 / 35108 us` · LoopMax `99.9 ms` | **`48.6 FPS`** (`0` full draws) · Draw **`220 / 1200 us`** · LoopMax **`9.8 ms`** | **+12.3% FPS · -93.0% DrawAvg · -90.2% LoopMax** |
+| **`mode_el_burst`** | Draw `30.1 / 104.2 ms` · LVGL `1.18 ms` · LoopMax `181.0 ms` | Draw **`12.4 / 39.1 ms`** · LVGL **`0.29 ms`** · LoopMax **`116.3 ms`** | **-58.9% DrawAvg · -75.6% LVGLAvg · -64 KB Flash** (`~250 KB` free DRAM) |
+
+Key hardware-verified techniques:
+- **Boot-prebaked PSRAM sprite banks &amp; backdrop pool**: Pre-renders Normal and EL static bezels/ghosts (`s_lcd_static_pool`) and `'0'..'9'`/`'-'`/`' '` hero (`52×88`) + `sec/cs` (`30×48`) sprites (`DigitSpriteCache`) once at startup (`create()`).
+- **Even-aligned multi-rect partial invalidation (`PartialRectList`)**: Independently patches changed `MM:SS` digits, colon, individual `sec/cs` digits, and Row-4 bar deltas strictly on even `CO5300` display coordinates.
+- **Unchanged-widget gating**: `compute_outer_ui_sig()`, `UiStyleCache`, and `set_label_text_if_changed()` skip redundant LVGL label/style invalidations during idle frames.
+- **Trimmed LVGL &amp; IRAM entrypoints**: Disables unused `LV_DRAW_SW_SUPPORT_*` formats in [`include/esp32/lv_conf.h`](include/esp32/lv_conf.h) (keeping `RGB565` and `A8`, saving ~63 KB flash), places `lv_tick_inc` / `lv_timer_handler` / `lv_display_flush_ready` in `IRAM_ATTR` via [`include/esp32/lv_attr_esp32.h`](include/esp32/lv_attr_esp32.h), and uses selective `-O2` (`WATCH_HOT_FN`) on tight rasterizers.
+- **Zero-stall Core-0 radios &amp; adaptive loop delay**: Bluetooth stays disabled (`~250 KB` DRAM free); Wi-Fi + TLS Open-Meteo/SNTP sync runs every 5 minutes in Core-0 background bursts before turning off; loop yields dynamically via `lv_timer_handler()` return time when resting (`80 MHz` floor preserves `80 MHz` APB QSPI/I2C timing; `240 MHz` burst before UI transitions).
+
+</details>
+
+<details>
+<summary><strong>3. Provisioning APIs (`@JSON` Web Serial, SoftAP REST &amp; <code>watch_config.h</code>)</strong></summary>
+
+- **USB Web Serial (`115200 baud`, 1 KB HWCDC buffers)**: Send newline-delimited JSON commands (`{"cmd":"ping"}`, `{"cmd":"get_config"}`, `{"cmd":"set_config",...}`, `{"cmd":"get_status"}`, `{"cmd":"get_logs"}`, `{"cmd":"action","name":"beep"}`); responses arrive prefixed with `@JSON:{...}` (`wifi_password` always masked as `"wifi_set": true/false`).
+- **SoftAP / Wi-Fi HTTP Portal**: Hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to open `CASIO-SW-XXXX` (`http://192.168.4.1`) or browse its local Wi-Fi IP (`GET/POST /api/config`, `/api/status`, `/api/logs`, `/api/scan`, `/api/action`). Note: pre-AP Wi-Fi scan results are cached safely before calling `WiFi.softAP()`.
+- **Local compile defaults**: Copy [`include/watch_config.h.example`](include/watch_config.h.example) to gitignored `include/watch_config.h` (`WATCH_WIFI_SSID`, `WATCH_WIFI_PASSWORD`, `WATCH_LATITUDE`, `WATCH_LONGITUDE`, `WATCH_TIMEZONE`). Saved `Preferences` NVS keys (`casio_cfg`) override compile defaults at boot.
+
+</details>
+
+<details>
+<summary><strong>4. Desktop Simulator Controls &amp; Benchmark Workflow</strong></summary>
+
+In the interactive SDL2 simulator (`.\.pio\build\native\program.exe`):
+- **`A`**: Cycle mode (`CLOCK → ALARM → CHRONO → TIMER → SYSTEM`)
+- **`B`**: Instant Chrono/Timer Start-Pause, or Clock Forecast / Alarm Toggle / System Subpage
+- **`S`**: Alarm `+5m`, Chrono Lap Split, or Timer Preset cycle
+- **`R`**: Alarm `+1h` or Chrono/Timer Reset
+- **`Click / L`**: Toggle cyan EL backlight glow
+- **`O`**: Toggle simulated AMOLED AOD preview
+- **`P`**: Capture `watch_face.bmp` in the working directory (`Esc` quits)
+
+To benchmark firmware optimizations on hardware with `STOPWATCH_BENCH=1`, flash `-e m5stack-stopwatch-bench`, compare A/B runs via `tools/bench_hw.py`, and re-flash `m5stack-stopwatch` for zero profiling overhead:
 
 ```powershell
 pio run -e m5stack-stopwatch-bench -t upload --upload-port COM3
@@ -105,13 +186,16 @@ python tools\bench_hw.py --port COM3 --label test --compare baseline.json
 pio run -e m5stack-stopwatch -t upload --upload-port COM3
 ```
 
-### Live Configuration (`quick-reference.html` / NVS / `watch_config.h`)
+</details>
 
-Open `quick-reference.html` in Chrome or Edge to configure the watch interactively:
+---
 
-- **USB Web Serial** (`115200 baud`): send `{"cmd":"ping"}`, `{"cmd":"get_config"}`, `{"cmd":"set_config",...}`, `{"cmd":"get_status"}`, `{"cmd":"get_logs"}`, `{"cmd":"action","name":"beep"}` — responses arrive as `@JSON:{...}`.
-- **SoftAP / Wi-Fi Portal**: hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to toggle the `CASIO-SW-XXXX` hotspot (`http://192.168.4.1`) or browse its local Wi-Fi IP (`GET/POST /api/config`, `/api/status`, `/api/logs`, `/api/action`).
-- **Local Compile Fallback**: copy `include/watch_config.h.example` to `include/watch_config.h` (`WATCH_WIFI_SSID`, `WATCH_WIFI_PASSWORD`, `WATCH_LATITUDE`, `WATCH_LONGITUDE`, `WATCH_TIMEZONE`). Keep personal secrets out of git history; `Preferences` NVS keys (`casio_cfg`) override compile defaults once saved.
+## Versioning & Releases
+
+This project follows [Semantic Versioning](https://semver.org/) (`vMAJOR.MINOR.PATCH`) using **Git tags** and **[GitHub Releases](https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases)**.
+
+- Current release: **[`v1.0.0`](https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases/tag/v1.0.0)** — see [`CHANGELOG.md`](CHANGELOG.md) for the complete release notes and verified hardware metrics.
+- Release tags (`v*`) package clean source archives without local credentials (`include/watch_config.h` is strictly excluded).
 
 ## License
 
