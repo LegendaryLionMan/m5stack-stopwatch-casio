@@ -65,10 +65,11 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
    ```
-3. Build, flash, and capture live `COM` serial diagnostics (`[boot]`, `First LVGL flush`, `[casio]`, and `@JSON` Web Serial ping):
+3. Build, flash, and capture live `COM` serial diagnostics (`[boot]`, `First LVGL flush`, `[casio]`, and `@JSON` Web Serial ping; set `Serial.setRxBufferSize(1024)` / `Serial.setTxBufferSize(1024)` before `Serial.begin(115200)` so `HWCDC` never trips its 256-byte TX ring buffer on JSON responses):
    ```powershell
    pio run -e m5stack-stopwatch -t upload --upload-port COM3
    ```
+   When benchmarking performance optimizations, flash `-e m5stack-stopwatch-bench` (`-D STOPWATCH_BENCH=1`, off in release) and run `python tools\bench_hw.py --port COM3` to compare `FPS`, `draw_us`, `lvgl_us`, `flush_us`, `loop_max_us`, and `dram_kb` before flashing clean `m5stack-stopwatch` back.
 4. **Automatic Documentation Sync Gate (Mandatory Without Asking)**:
    Whenever you change UI, buttons/touch, telemetry, config/API keys, hardware power/display behavior, radios, or performance code, follow `maintain-stopwatch-docs` and update all matching docs **in the same change cycle** before committing or finishing:
    - **`quick-reference.html`** (via `stopwatch-user-qrc` — wearer-friendly QRC/controls + Tab 2/3 JSON/API fields, zero dev jargon).

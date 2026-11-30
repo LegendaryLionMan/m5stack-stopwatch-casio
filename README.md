@@ -22,7 +22,8 @@ See [AGENTS.md](AGENTS.md) when cloning this repository as an **AI-ready templat
 - `src/hw/device_portal.h`, `src/hw/device_portal.cpp`: always-on `115200 baud` USB JSON line protocol (`@JSON:{...}` replies) plus on-demand SoftAP captive portal (`WATCH_AP_PREFIX` / `192.168.4.1`) and CORS REST API (`/api/status`, `/api/config`, `/api/logs`, `/api/scan`, `/api/action`).
 - `src/main_esp32.cpp`: ESP32-S3 firmware orchestrator featuring instant `wasPressed()` / short-release input handlers, Row-3 touch quick actions, BLE disabled (`~252 KB` idle DRAM), Core-0 background Open-Meteo HTTPS tasks + SNTP-gated 5-minute Wi-Fi bursts, `M5PM1` telemetry (`getBatteryVoltage`, `getVBUSVoltage`, `isCharging`), adaptive `80/240 MHz` CPU scaling, CO5300 AOD, and USB-safe battery `esp_light_sleep_start()` waking on `GPIO 1`/`2`.
 - `src/main_native.cpp`: SDL2 simulator (`--qa-tests`, `--qa-shots`, live GUI).
-- `include/watch_config.h.example`, `include/open_meteo_root_ca.h`, `include/esp32/lv_conf.h`, `include/native/lv_conf.h`: configuration and CA cert.
+- `include/watch_config.h.example`, `include/open_meteo_root_ca.h`, `include/esp32/lv_conf.h`, `include/native/lv_conf.h`, `include/perf_bench.h`: configuration, CA cert, and compile-time gated microsecond benchmark hooks (`STOPWATCH_BENCH=0` in release).
+- `src/hw/perf_bench.cpp` and `tools/bench_hw.py`: on-device `esp_timer_get_time()` A/B profiler (active only on `m5stack-stopwatch-bench`) and automated `COM` port benchmark runner (`idle_clock`, `chrono_running`, `mode_el_burst`).
 - `tools/qa_native.ps1` and `qa_screenshots/`: deterministic visual QA runner and checked-in PNG references.
 
 ## Reusable project skills
@@ -87,6 +88,15 @@ pio device list
 pio run -e m5stack-stopwatch
 pio run -e m5stack-stopwatch -t upload --upload-port COM3
 pio device monitor -p COM3 -b 115200
+```
+
+When tuning performance optimizations, flash the isolated benchmark build (`-D STOPWATCH_BENCH=1`, compiled out of `m5stack-stopwatch` production builds), capture a baseline and A/B diff with `tools/bench_hw.py`, then re-flash the clean `m5stack-stopwatch` release target when done:
+
+```powershell
+pio run -e m5stack-stopwatch-bench -t upload --upload-port COM3
+python tools\bench_hw.py --port COM3 --label baseline --out baseline.json
+python tools\bench_hw.py --port COM3 --label test --compare baseline.json
+pio run -e m5stack-stopwatch -t upload --upload-port COM3
 ```
 
 ### Live Configuration (`quick-reference.html` / NVS / `watch_config.h`)

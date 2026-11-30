@@ -60,6 +60,19 @@ requires download mode, hold its power button for ~2 seconds until the green
 LED lights, release, and retry upload. Confirm `esptool` completes cleanly and
 prints `Hash of data verified`.
 
+## 3.5 Optional Hardware Performance Benchmarking (Only During Tuning)
+
+Production `m5stack-stopwatch` builds compile with `STOPWATCH_BENCH=0` (zero timer/serial profiling overhead). When benchmarking optimizations, flash `-e m5stack-stopwatch-bench` (`-D STOPWATCH_BENCH=1`), run automated A/B workloads via `tools\bench_hw.py` (`get_perf` JSON metrics over `COM3`), keep only measurable wins, and re-flash `m5stack-stopwatch` afterwards:
+
+```powershell
+pio run -e m5stack-stopwatch-bench -t upload --upload-port COM3
+python tools\bench_hw.py --port COM3 --label baseline --out baseline.json
+# apply ONE optimization, re-flash -e m5stack-stopwatch-bench, then compare:
+python tools\bench_hw.py --port COM3 --label opt1 --compare baseline.json
+# restore zero-overhead production firmware when done:
+pio run -e m5stack-stopwatch -t upload --upload-port COM3
+```
+
 ## 4. Validate the running app
 
 - Read serial immediately at 115200 baud interactively:

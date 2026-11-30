@@ -1,4 +1,5 @@
 #include "hw/device_portal.h"
+#include "perf_bench.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -311,6 +312,24 @@ bool apply_action_name(const char* name, PortalEvents* ev) {
     ev->alarm_min = true;
     return true;
   }
+#if STOPWATCH_BENCH
+  if (strcmp(name, "reset_perf") == 0) {
+    ev->reset_perf = true;
+    return true;
+  }
+  if (strcmp(name, "chrono_start") == 0) {
+    ev->bench_chrono_start = true;
+    return true;
+  }
+  if (strcmp(name, "chrono_stop") == 0) {
+    ev->bench_chrono_stop = true;
+    return true;
+  }
+  if (strcmp(name, "bench_clock") == 0) {
+    ev->bench_mode_clock = true;
+    return true;
+  }
+#endif
   return false;
 }
 
@@ -497,6 +516,43 @@ void process_serial_line(const char* line, size_t len,
     Serial.println("@JSON:{\"ok\":true,\"cmd\":\"ping\",\"board\":\"M5StopWatch\"}");
     return;
   }
+#if STOPWATCH_BENCH
+  if (strcmp(cmd, "get_perf") == 0) {
+    const auto pf = watch::bench::snapshot();
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["cmd"] = "get_perf";
+    resp["window_ms"] = pf.window_ms;
+    resp["loop_count"] = pf.loop_count;
+    resp["loop_hz"] = pf.loop_hz;
+    resp["loop_avg_us"] = pf.loop_avg_us;
+    resp["loop_max_us"] = pf.loop_max_us;
+    resp["draw_count"] = pf.draw_count;
+    resp["draw_fast"] = pf.draw_fast_count;
+    resp["draw_full"] = pf.draw_full_count;
+    resp["draw_avg_us"] = pf.draw_avg_us;
+    resp["draw_max_us"] = pf.draw_max_us;
+    resp["lvgl_count"] = pf.lvgl_count;
+    resp["lvgl_avg_us"] = pf.lvgl_avg_us;
+    resp["lvgl_max_us"] = pf.lvgl_max_us;
+    resp["flushes"] = pf.flush_count;
+    resp["flush_frames"] = pf.flush_frames;
+    resp["flush_fps"] = pf.flush_fps;
+    resp["flush_avg_us"] = pf.flush_avg_us;
+    resp["flush_max_us"] = pf.flush_max_us;
+    resp["flush_avg_px"] = pf.flush_avg_px;
+    if (ctx.state != nullptr) {
+      resp["dram_kb"] = ctx.state->free_dram_kb;
+      resp["psram_kb"] = ctx.state->free_psram_kb;
+      resp["hwm"] = ctx.state->stack_hwm_words;
+      resp["cpu_mhz"] = ctx.state->cpu_mhz;
+    }
+    Serial.print("@JSON:");
+    serializeJson(resp, Serial);
+    Serial.println();
+    return;
+  }
+#endif
   if (strcmp(cmd, "get_status") == 0 && ctx.state != nullptr) {
     JsonDocument resp;
     resp["cmd"] = "get_status";

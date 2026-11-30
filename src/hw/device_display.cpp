@@ -1,8 +1,12 @@
 #include "hw/device_display.h"
+#include "perf_bench.h"
 
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <esp_heap_caps.h>
+#if STOPWATCH_BENCH
+#include <esp_timer.h>
+#endif
 #include <lvgl.h>
 #include <utility/M5IOE1_Class.hpp>
 
@@ -19,11 +23,20 @@ lv_color_t * s_buffer_b = nullptr;
 bool s_flush_logged = false;
 
 void flush(lv_display_t * display, const lv_area_t * area, uint8_t * pixels) {
+#if STOPWATCH_BENCH
+    const int64_t t0 = esp_timer_get_time();
+#endif
     const int32_t width = area->x2 - area->x1 + 1;
     const int32_t height = area->y2 - area->y1 + 1;
     M5.Display.pushImage(
         area->x1, area->y1, width, height,
         reinterpret_cast<const lgfx::rgb565_t *>(pixels));
+#if STOPWATCH_BENCH
+    watch::bench::record_flush(
+        static_cast<uint32_t>(esp_timer_get_time() - t0),
+        static_cast<uint32_t>(width) * static_cast<uint32_t>(height),
+        lv_display_flush_is_last(display));
+#endif
     if (!s_flush_logged) {
         Serial.println("First LVGL flush reached the StopWatch display.");
         s_flush_logged = true;

@@ -15,8 +15,12 @@
 #include "hw/device_power.h"
 #include "hw/device_storage.h"
 #include "open_meteo_root_ca.h"
+#include "perf_bench.h"
 #include "ui/watch_face.h"
 #include "watch/watch_state.h"
+#if STOPWATCH_BENCH
+#include <esp_timer.h>
+#endif
 
 namespace {
 
@@ -705,6 +709,30 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
         mark_user_activity(now);
         refresh = true;
     }
+#if STOPWATCH_BENCH
+    if (ev.reset_perf) {
+        watch::bench::reset();
+        mark_user_activity(now);
+    }
+    if (ev.bench_chrono_start) {
+        watch::chrono_reset(&s_chrono);
+        s_chrono.running = true;
+        watch::ui::set_mode(watch::ui::FaceMode::Stopwatch);
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.bench_chrono_stop) {
+        s_chrono.running = false;
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.bench_mode_clock) {
+        watch::ui::set_mode(watch::ui::FaceMode::Clock);
+        watch::ui::set_el_backlight(false);
+        mark_user_activity(now);
+        refresh = true;
+    }
+#endif
     if (refresh) {
         sync_runtime_models_into_state();
         watch::ui::set_state(s_state);
@@ -761,6 +789,8 @@ void maybe_sleep_on_battery(uint32_t now) {
 }  // namespace
 
 void setup() {
+    Serial.setRxBufferSize(1024);
+    Serial.setTxBufferSize(1024);
     Serial.begin(115200);
     s_boot_ms = millis();
     const esp_reset_reason_t reset_reason = esp_reset_reason();
@@ -831,6 +861,9 @@ void setup() {
 }
 
 void loop() {
+#if STOPWATCH_BENCH
+    const int64_t loop_t0 = esp_timer_get_time();
+#endif
     watch::hw::poll_display();
     const uint32_t now = millis();
     const uint32_t dt_ms = now - s_last_loop_ms;
@@ -981,7 +1014,14 @@ void loop() {
         sync_runtime_models_into_state();
         watch::ui::set_state(s_state);
     }
+#if STOPWATCH_BENCH
+    const int64_t lvgl_t0 = esp_timer_get_time();
+#endif
     lv_timer_handler();
+#if STOPWATCH_BENCH
+    watch::bench::record_lvgl(static_cast<uint32_t>(esp_timer_get_time() - lvgl_t0));
+    watch::bench::record_loop(static_cast<uint32_t>(esp_timer_get_time() - loop_t0));
+#endif
 
     maybe_sleep_on_battery(millis());
 

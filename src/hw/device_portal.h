@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "perf_bench.h"
 #include "watch/watch_state.h"
 
 namespace watch {
@@ -28,6 +29,12 @@ struct PortalEvents {
   bool alarm_toggle = false;
   bool alarm_hour = false;
   bool alarm_min = false;
+#if STOPWATCH_BENCH
+  bool reset_perf = false;
+  bool bench_chrono_start = false;
+  bool bench_chrono_stop = false;
+  bool bench_mode_clock = false;
+#endif
 };
 
 struct PortalRuntimeContext {

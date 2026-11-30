@@ -1,4 +1,5 @@
 #include "ui/watch_face.h"
+#include "perf_bench.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -7,6 +8,9 @@
 
 #ifdef ARDUINO
 #include <esp_heap_caps.h>
+#if STOPWATCH_BENCH
+#include <esp_timer.h>
+#endif
 #endif
 
 namespace watch {
@@ -1712,7 +1716,14 @@ void refresh_ui() {
 
     // 2. Redraw LCD (fast partial sub-area patch when only seconds/centiseconds change).
     lv_area_t partial_area{};
+#if STOPWATCH_BENCH
+    const int64_t draw_t0 = esp_timer_get_time();
+#endif
     const int lcd_dirty = draw_lcd_canvas(st, &partial_area);
+#if STOPWATCH_BENCH
+    watch::bench::record_draw(
+        static_cast<uint32_t>(esp_timer_get_time() - draw_t0), lcd_dirty);
+#endif
     if (lcd_dirty == 2) {
         lv_obj_invalidate_area(s_lcd_canvas, &partial_area);
         return;
