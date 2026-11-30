@@ -85,9 +85,11 @@ lv_obj_t * s_right_wing_canvas = nullptr;
 lv_obj_t * s_weather_canvas = nullptr;
 lv_obj_t * s_el_ring = nullptr;
 
+lv_obj_t * s_casio_top_label = nullptr;
 lv_obj_t * s_mode_top_label = nullptr;
 lv_obj_t * s_brand_right_label = nullptr;
 lv_obj_t * s_left_wing_label = nullptr;
+lv_obj_t * s_right_wing_label = nullptr;
 lv_obj_t * s_bottom_left_label = nullptr;
 lv_obj_t * s_bottom_right_label = nullptr;
 lv_obj_t * s_temp_pill_label = nullptr;
@@ -686,8 +688,8 @@ void draw_14seg_char(uint16_t * buf, int32_t w, int32_t h, float x, float y,
 }
 
 void draw_lcd_battery_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
-                           uint8_t percent, bool valid, Rgb ink, Rgb ghost) {
-    // Casio 3-cell battery icon (30x15).
+                           uint8_t percent, bool valid, bool charging, Rgb ink, Rgb ghost) {
+    // Casio 3-cell battery icon (30x15) + optional lightning bolt when charging.
     draw_capsule_line(buf, w, h, x, y, x + 26.5f, y, 1.8f, ink);
     draw_capsule_line(buf, w, h, x + 26.5f, y, x + 26.5f, y + 14.0f, 1.8f, ink);
     draw_capsule_line(buf, w, h, x + 26.5f, y + 14.0f, x, y + 14.0f, 1.8f, ink);
@@ -700,6 +702,35 @@ void draw_lcd_battery_icon(uint16_t * buf, int32_t w, int32_t h, float x, float 
         fill_rect_aa(buf, w, h, bx, y + 3.0f, 5.2f, 8.0f,
                      b < bars ? ink : ghost, b < bars ? 1.0f : 0.45f);
     }
+    if (charging) {
+        const float bx = x + 34.0f;
+        draw_capsule_line(buf, w, h, bx + 4.0f, y + 0.5f, bx + 0.5f, y + 7.2f, 1.8f, ink);
+        draw_capsule_line(buf, w, h, bx + 0.5f, y + 7.2f, bx + 5.0f, y + 7.2f, 1.7f, ink);
+        draw_capsule_line(buf, w, h, bx + 5.0f, y + 7.2f, bx + 1.5f, y + 13.8f, 1.8f, ink);
+    }
+}
+
+void draw_lcd_bell_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                        Rgb ink) {
+    fill_circle(buf, w, h, x + 4.5f, y + 4.0f, 3.2f, ink);
+    fill_rect_aa(buf, w, h, x + 1.2f, y + 4.2f, 6.6f, 4.2f, ink);
+    fill_rect_aa(buf, w, h, x + 0.2f, y + 7.8f, 8.6f, 1.6f, ink);
+    fill_circle(buf, w, h, x + 4.5f, y + 10.6f, 1.3f, ink);
+}
+
+void draw_mini_2digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                      bool valid, uint8_t value, Rgb ink, Rgb ghost) {
+    char chars[3] = {'-', '-', '\0'};
+    if (valid) {
+        snprintf(chars, sizeof(chars), "%02u", static_cast<unsigned>(value % 100U));
+    }
+    const float dw = 11.5f;
+    const float dh = 22.0f;
+    const float sw = 2.4f;
+    draw_7seg_digit(buf, w, h, x, y + 2.0f, dw, dh, sw,
+                    seven_seg_mask_for_char(chars[0]), false, ink, ghost, 0.7f);
+    draw_7seg_digit(buf, w, h, x + 14.0f, y + 2.0f, dw, dh, sw,
+                    seven_seg_mask_for_char(chars[1]), false, ink, ghost, 0.7f);
 }
 
 void draw_lcd_droplet_icon(uint16_t * buf, int32_t w, int32_t h, float cx, float cy,
@@ -798,6 +829,42 @@ void draw_mini_3digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
 
 void draw_lcd_canvas(const State & state) {
     if (s_lcd_buf == nullptr) return;
+    if (state.aod_active) {
+        // Ultra-low-OPR AMOLED Always-On Display (<6% lit pixels on #000000).
+        fill_buf(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, kBlack);
+        const Rgb aod_ink = {120, 162, 188};
+        const Rgb aod_dim = {12, 18, 24};
+        const float shift_x = static_cast<float>((state.minute % 3U) * 3U) - 3.0f;
+        const float shift_y = static_cast<float>((state.minute % 2U) * 4U);
+        char big_chars[4] = {'-', '-', '-', '-'};
+        if (state.time_valid) {
+            big_chars[0] = static_cast<char>('0' + ((state.hour / 10U) % 10U));
+            big_chars[1] = static_cast<char>('0' + (state.hour % 10U));
+            big_chars[2] = static_cast<char>('0' + ((state.minute / 10U) % 10U));
+            big_chars[3] = static_cast<char>('0' + (state.minute % 10U));
+        }
+        const float big_y = 66.0f + shift_y;
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 38.0f + shift_x, big_y, 48.0f, 86.0f, 9.0f,
+                        seven_seg_mask_for_char(big_chars[0]), false, aod_ink, aod_dim, 0.25f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 94.0f + shift_x, big_y, 48.0f, 86.0f, 9.0f,
+                        seven_seg_mask_for_char(big_chars[1]), false, aod_ink, aod_dim, 0.25f);
+        fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 150.0f + shift_x, big_y + 22.0f, 8.0f, 8.0f, aod_ink);
+        fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 150.0f + shift_x, big_y + 56.0f, 8.0f, 8.0f, aod_ink);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 166.0f + shift_x, big_y, 48.0f, 86.0f, 9.0f,
+                        seven_seg_mask_for_char(big_chars[2]), false, aod_ink, aod_dim, 0.25f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 222.0f + shift_x, big_y, 48.0f, 86.0f, 9.0f,
+                        seven_seg_mask_for_char(big_chars[3]), false, aod_ink, aod_dim, 0.25f);
+        if (state.battery_valid) {
+            const int filled = (state.battery_percent * 20) / 100;
+            for (int b = 0; b < 20; ++b) {
+                fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH,
+                             56.0f + b * 10.0f + shift_x, 174.0f + shift_y, 6.0f, 4.0f,
+                             b <= filled ? Rgb{66, 98, 120} : Rgb{18, 26, 34});
+            }
+        }
+        return;
+    }
+
     const Rgb bg = s_el_on ? kLcdBgEl : kLcdBgNormal;
     const Rgb ink = s_el_on ? kLcdInkEl : kLcdInkNormal;
     const Rgb ghost = s_el_on ? kLcdGhostEl : kLcdGhostNormal;
@@ -811,9 +878,10 @@ void draw_lcd_canvas(const State & state) {
                  static_cast<float>(kLcdCanvasH - 3), static_cast<float>(kLcdCanvasW),
                  3.0f, bev_light, 0.55f);
 
-    // 1. Top Status Bar (y = 8..52): Battery | Humidity (or Wall Clock in STW) | Weekday Day.
+    // 1. Top Status Bar (y = 8..52): Battery | Humidity (or Wall Clock in STW/TMR) | Weekday Day.
     draw_lcd_battery_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 8.0f,
-                          state.battery_percent, state.battery_valid, ink, ghost);
+                          state.battery_percent, state.battery_valid,
+                          state.battery_charging, ink, ghost);
     char bat_chars[4] = " --";
     if (state.battery_valid) {
         const unsigned pct =
@@ -831,7 +899,7 @@ void draw_lcd_canvas(const State & state) {
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 33.0f, 27.0f, 13.0f, 22.0f, 2.5f,
                     seven_seg_mask_for_char(bat_chars[2]), false, ink, ghost, 0.65f);
 
-    if (s_mode == FaceMode::Stopwatch) {
+    if (s_mode == FaceMode::Stopwatch || s_mode == FaceMode::Timer) {
         draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 66.0f, 17.0f,
                        state.time_valid,
                        static_cast<uint16_t>(state.hour) * 60U + state.minute,
@@ -894,7 +962,12 @@ void draw_lcd_canvas(const State & state) {
         return;
     }
 
-    // 2. Main Hero Beveled Display: HH:MM + inline SS (Clock) OR MM:SS + cs (Stopwatch).
+    // Bell indicator inside top-right under weekday/badge when chime & sound active.
+    if (state.hourly_chime && state.sound_enabled && s_mode != FaceMode::System) {
+        draw_lcd_bell_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 236.0f, 77.0f, ink);
+    }
+
+    // 2. Main Hero Beveled Display: HH:MM + SS (Clock), MM:SS + cs (Stopwatch/Timer).
     char big_chars[4] = {'-', '-', '-', '-'};
     char sec_chars[2] = {'-', '-'};
     bool colon_lit = true;
@@ -911,6 +984,19 @@ void draw_lcd_canvas(const State & state) {
         sec_chars[0] = static_cast<char>('0' + (cs / 10U));
         sec_chars[1] = static_cast<char>('0' + (cs % 10U));
         colon_lit = true;
+    } else if (s_mode == FaceMode::Timer) {
+        const uint32_t rem_ms = state.timer_remaining_ms;
+        const uint32_t disp_sec = (rem_ms == 0U) ? 0U : ((rem_ms + 999U) / 1000U);
+        const uint32_t mins = (disp_sec / 60U) % 100U;
+        const uint32_t secs = disp_sec % 60U;
+        const uint32_t cs = (rem_ms % 1000U) / 10U;
+        big_chars[0] = static_cast<char>('0' + (mins / 10U));
+        big_chars[1] = static_cast<char>('0' + (mins % 10U));
+        big_chars[2] = static_cast<char>('0' + (secs / 10U));
+        big_chars[3] = static_cast<char>('0' + (secs % 10U));
+        sec_chars[0] = static_cast<char>('0' + (cs / 10U));
+        sec_chars[1] = static_cast<char>('0' + (cs % 10U));
+        colon_lit = !state.timer_finished || ((state.second % 2U) == 0U);
     } else if (state.time_valid) {
         big_chars[0] = static_cast<char>('0' + ((state.hour / 10U) % 10U));
         big_chars[1] = static_cast<char>('0' + (state.hour % 10U));
@@ -950,15 +1036,44 @@ void draw_lcd_canvas(const State & state) {
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
                     seven_seg_mask_for_char(sec_chars[1]), true, ink, ghost, 0.9f);
 
-    // 3. Row 3 — Lower 3-column authentic telemetry (Sunrise | Sunset | Wind or Forecast Precip).
+    // 3. Row 3 — Lower 3-column authentic telemetry (Clock: Sunrise/Sunset/Wind,
+    //            Chrono w/ Laps: Lap MM:SS / .cs / Wind, Timer: End Time / Preset / Wind).
     const float row3_y = 156.0f;
-    draw_lcd_sunrise_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, row3_y + 2.0f, ink);
-    draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
-                   state.weather.sun_times_valid, state.weather.sunrise_minute, ink, ghost);
+    if (s_mode == FaceMode::Stopwatch && state.lap_count > 0U) {
+        const uint8_t view =
+            state.lap_view < state.lap_count ? state.lap_view : 0U;
+        const uint32_t lap_ms = state.laps_ms[view];
+        const uint32_t lap_cs = (lap_ms / 10U) % 100U;
+        const uint32_t lap_sec = lap_ms / 1000U;
+        const uint16_t lap_mm_ss = static_cast<uint16_t>(((lap_sec / 60U) % 24U) * 60U + (lap_sec % 60U));
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
+                       true, lap_mm_ss, ink, ghost);
+        draw_mini_2digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 130.0f, row3_y,
+                         true, static_cast<uint8_t>(lap_cs), ink, ghost);
+    } else if (s_mode == FaceMode::Timer) {
+        const uint16_t preset_min =
+            static_cast<uint16_t>(kTimerPresetSeconds[state.timer_preset_idx < kTimerPresetCount ? state.timer_preset_idx : 3U] / 60U);
+        uint16_t end_min = 0U;
+        bool end_valid = false;
+        if (state.time_valid) {
+            const uint32_t rem_min = (state.timer_remaining_ms + 59999U) / 60000U;
+            end_min = static_cast<uint16_t>(
+                (static_cast<uint32_t>(state.hour) * 60U + state.minute + rem_min) % 1440U);
+            end_valid = true;
+        }
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
+                       end_valid, end_min, ink, ghost);
+        draw_mini_2digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 130.0f, row3_y,
+                         true, static_cast<uint8_t>(preset_min), ink, ghost);
+    } else {
+        draw_lcd_sunrise_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, row3_y + 2.0f, ink);
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
+                       state.weather.sun_times_valid, state.weather.sunrise_minute, ink, ghost);
 
-    draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 114.0f, row3_y,
-                   state.weather.sun_times_valid, state.weather.sunset_minute, ink, ghost);
-    draw_lcd_sunset_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 181.0f, row3_y + 3.0f, ink);
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 114.0f, row3_y,
+                       state.weather.sun_times_valid, state.weather.sunset_minute, ink, ghost);
+        draw_lcd_sunset_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 181.0f, row3_y + 3.0f, ink);
+    }
 
     bool col3_rain = false;
     bool col3_valid = state.weather.wind_valid;
@@ -978,12 +1093,21 @@ void draw_lcd_canvas(const State & state) {
     draw_lcd_wind_or_rain_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 275.0f, row3_y + 2.0f,
                                col3_rain, ink);
 
-    // 4. Row 4 — 24-Block Segmented Day/Chrono Progress Bar.
+    // 4. Row 4 — 24-Block Segmented Day/Chrono/Timer Progress Bar.
     uint8_t active_blocks = 0;
     bool bar_active = false;
     if (s_mode == FaceMode::Stopwatch) {
         bar_active = (state.stopwatch_ms > 0U);
         active_blocks = static_cast<uint8_t>(((state.stopwatch_ms / 2500U) % 24U));
+    } else if (s_mode == FaceMode::Timer) {
+        const uint32_t total_ms =
+            static_cast<uint32_t>(kTimerPresetSeconds[state.timer_preset_idx < kTimerPresetCount ? state.timer_preset_idx : 3U]) * 1000U;
+        if (state.timer_remaining_ms > 0U && total_ms > 0U) {
+            bar_active = true;
+            uint32_t filled = (state.timer_remaining_ms * 24U) / total_ms;
+            if (filled > 0U) --filled;
+            active_blocks = static_cast<uint8_t>(filled > 23U ? 23U : filled);
+        }
     } else if (state.time_valid) {
         bar_active = true;
         active_blocks = static_cast<uint8_t>(state.hour % 24U);
@@ -1026,7 +1150,7 @@ void draw_wings(const State & state) {
         fill_buf(s_right_wing_buf, kWingW, kWingH, kBlack);
         const Rgb bt_col = state.bluetooth_enabled ? Rgb{94, 138, 245} : Rgb{72, 82, 98};
         const float cx = 21.0f;
-        const float cy = 42.0f;
+        const float cy = 28.0f;
         draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx, cy - 12.0f, cx, cy + 12.0f, 2.2f, bt_col);
         draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx, cy - 12.0f, cx + 6.5f, cy - 6.0f, 2.0f, bt_col);
         draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx + 6.5f, cy - 6.0f, cx - 6.0f, cy + 6.0f, 2.0f, bt_col);
@@ -1227,8 +1351,38 @@ void refresh_ui() {
     if (s_root == nullptr) return;
     const State & st = s_last_state;
 
+    // 0. Handle AMOLED Always-On Display (AOD) dim screen gating first.
+    const bool aod = st.aod_active;
+    lv_obj_set_hidden(s_chrome_canvas, aod);
+    lv_obj_set_hidden(s_left_wing_canvas, aod);
+    lv_obj_set_hidden(s_right_wing_canvas, aod);
+    lv_obj_set_hidden(s_weather_canvas, aod);
+    lv_obj_set_hidden(s_casio_top_label, aod);
+    lv_obj_set_hidden(s_mode_top_label, aod);
+    lv_obj_set_hidden(s_brand_right_label, aod);
+    lv_obj_set_hidden(s_left_wing_label, aod);
+    lv_obj_set_hidden(s_right_wing_label, aod);
+    lv_obj_set_hidden(s_bottom_left_label, aod);
+    lv_obj_set_hidden(s_bottom_right_label, aod);
+    lv_obj_set_hidden(s_temp_pill_label, aod);
+
+    if (aod) {
+        lv_obj_set_hidden(s_el_ring, true);
+        lv_obj_set_hidden(s_sys_group, true);
+        lv_obj_set_hidden(s_lcd_badge_label, true);
+        lv_obj_set_hidden(s_lcd_el_label, true);
+        lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
+        lv_obj_set_hidden(s_lcd_col1_tag, true);
+        lv_obj_set_hidden(s_lcd_col2_tag, true);
+        lv_obj_set_hidden(s_lcd_col3_tag, true);
+        draw_lcd_canvas(st);
+        lv_obj_invalidate(s_lcd_canvas);
+        return;
+    }
+
     // 1. Update EL aura outline around the LCD bezel.
     lv_obj_set_hidden(s_el_ring, !s_el_on);
+    lv_obj_set_hidden(s_lcd_el_label, false);
 
     // 2. Redraw dynamic canvases.
     draw_lcd_canvas(st);
@@ -1241,7 +1395,9 @@ void refresh_ui() {
     draw_weather_bay(st);
     lv_obj_invalidate(s_weather_canvas);
 
-    // 3. Wing text & surrounding mode cues.
+    // 3. Dynamic city label, wing readouts & surrounding mode cues.
+    lv_label_set_text(s_brand_right_label, st.city[0] != '\0' ? st.city : "ZURICH");
+
     if (st.wifi_connected) {
         char rssi_buf[12];
         snprintf(rssi_buf, sizeof(rssi_buf), "%d", static_cast<int>(st.wifi_rssi));
@@ -1252,22 +1408,44 @@ void refresh_ui() {
         lv_obj_set_style_text_color(s_left_wing_label, lv_color_hex(0x647082), LV_PART_MAIN);
     }
 
+    if (st.imu_available) {
+        char step_buf[12];
+        if (st.step_count >= 1000U) {
+            snprintf(step_buf, sizeof(step_buf), "%.1fK",
+                     static_cast<double>(st.step_count) / 1000.0);
+        } else {
+            snprintf(step_buf, sizeof(step_buf), "%lu",
+                     static_cast<unsigned long>(st.step_count));
+        }
+        lv_label_set_text(s_right_wing_label, step_buf);
+        lv_obj_set_style_text_color(s_right_wing_label, lv_color_hex(0x88AEE8), LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_right_wing_label, st.bluetooth_enabled ? "BLE" : "OFF");
+        lv_obj_set_style_text_color(s_right_wing_label, lv_color_hex(0x647082), LV_PART_MAIN);
+    }
+
     if (s_mode == FaceMode::Clock) {
-        lv_label_set_text(s_mode_top_label, "MODE");
+        lv_label_set_text(s_mode_top_label, st.safe_mode ? "SAFE" : "MODE");
         lv_label_set_text(s_bottom_left_label, "LIGHT");
         lv_label_set_text(s_bottom_right_label, "FORECAST");
     } else if (s_mode == FaceMode::Stopwatch) {
         lv_label_set_text(s_mode_top_label, "CHRONO");
         lv_label_set_text(s_bottom_left_label, "LIGHT");
         lv_label_set_text(s_bottom_right_label,
-                          st.stopwatch_running ? "PAUSE" : "START");
+                          st.stopwatch_running ? "PAUSE" : (st.lap_count > 0 ? "RUN/LAP" : "START"));
+    } else if (s_mode == FaceMode::Timer) {
+        lv_label_set_text(s_mode_top_label, "TIMER");
+        lv_label_set_text(s_bottom_left_label, "LIGHT");
+        lv_label_set_text(s_bottom_right_label,
+                          st.timer_finished ? "CLEAR" : (st.timer_running ? "PAUSE" : "START"));
     } else {
         lv_label_set_text(s_mode_top_label, "SYSTEM");
         lv_label_set_text(s_bottom_left_label, "LIGHT");
-        lv_label_set_text(s_bottom_right_label, "FORECAST");
+        static const char * kSysBtn[3] = {"PAGE 1/3", "LOGS 2/3", "PORT 3/3"};
+        lv_label_set_text(s_bottom_right_label, kSysBtn[st.sys_subpage % 3U]);
     }
 
-    // 4. LCD micro-annotations (switched cleanly for Clock / Stopwatch / System + EL color).
+    // 4. LCD micro-annotations (switched cleanly for Clock / Stopwatch / Timer / System + EL color).
     const lv_color_t lcd_ink = lv_color_hex(s_el_on ? 0x061A22 : 0x181E24);
     lv_obj_set_style_text_color(s_lcd_badge_label, lcd_ink, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_lcd_el_label, lcd_ink, LV_PART_MAIN);
@@ -1276,7 +1454,15 @@ void refresh_ui() {
     lv_obj_set_style_text_color(s_lcd_col2_tag, lcd_ink, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_lcd_col3_tag, lcd_ink, LV_PART_MAIN);
 
-    if (s_el_on) {
+    if (s_mode == FaceMode::Timer && st.timer_finished) {
+        lv_label_set_text(s_lcd_el_label, "ALARM!");
+    } else if (s_mode == FaceMode::Stopwatch && !s_el_on && st.lap_count > 0U) {
+        char lap_badge[12];
+        snprintf(lap_badge, sizeof(lap_badge), "L%u/%u",
+                 static_cast<unsigned>(st.lap_view + 1U),
+                 static_cast<unsigned>(st.lap_count));
+        lv_label_set_text(s_lcd_el_label, lap_badge);
+    } else if (s_el_on) {
         lv_label_set_text(s_lcd_el_label, "EL");
     } else {
         lv_label_set_text(s_lcd_el_label, "");
@@ -1290,29 +1476,58 @@ void refresh_ui() {
         lv_obj_set_hidden(s_lcd_col3_tag, true);
         lv_obj_set_hidden(s_sys_group, false);
 
-        char sys0[36];
-        char sys1[36];
-        char sys2[36];
-        char sys3[36];
-        snprintf(sys0, sizeof(sys0), "ZURICH  47.38N  8.54E  24H C");
-        snprintf(sys1, sizeof(sys1), "WIFI: %s  (%d dBm)",
-                 st.wifi_connected ? "ONLINE" : "OFFLINE",
-                 static_cast<int>(st.wifi_rssi));
-        snprintf(sys2, sizeof(sys2), "WX: %s  WIND %u KM/H",
-                 st.weather.current_valid ? weather_name(st.weather.weather_code) : "--",
-                 st.weather.wind_valid ? static_cast<unsigned>(st.weather.wind_kmh) : 0U);
-        snprintf(sys3, sizeof(sys3), "STOPWATCH: %02lu:%02lu.%02lu  %s",
-                 static_cast<unsigned long>((st.stopwatch_ms / 60000U) % 100U),
-                 static_cast<unsigned long>((st.stopwatch_ms / 1000U) % 60U),
-                 static_cast<unsigned long>((st.stopwatch_ms / 10U) % 100U),
-                 st.stopwatch_running ? "RUN" : "IDLE");
-        lv_label_set_text(s_sys_lines[0], sys0);
-        lv_label_set_text(s_sys_lines[1], sys1);
-        lv_label_set_text(s_sys_lines[2], sys2);
-        lv_label_set_text(s_sys_lines[3], sys3);
-        lv_label_set_text(s_sys_lines[4],
-                          s_el_on ? "EL BACKLIGHT: ON (TAP FACE)" : "A: MODE  B: FCST  TAP: EL");
+        char lines[5][44] = {};
+        const uint8_t sub = st.sys_subpage % 3U;
+        if (sub == 0U) {
+            snprintf(lines[0], sizeof(lines[0]), "%s %s  DIAG 1/3",
+                     st.city[0] != '\0' ? st.city : "ZURICH",
+                     st.safe_mode ? "[SAFE MODE]" : "24H C");
+            snprintf(lines[1], sizeof(lines[1]), "BAT %u%% %umV%s USB %umV",
+                     static_cast<unsigned>(st.battery_percent),
+                     static_cast<unsigned>(st.battery_mv),
+                     st.battery_charging ? "+" : "",
+                     static_cast<unsigned>(st.vbus_mv));
+            snprintf(lines[2], sizeof(lines[2]), "WIFI %s %ddBm IMU %s %lu",
+                     st.wifi_connected ? "ON" : "OFF",
+                     static_cast<int>(st.wifi_rssi),
+                     st.imu_available ? "OK" : "--",
+                     static_cast<unsigned long>(st.step_count));
+            snprintf(lines[3], sizeof(lines[3]), "RAM %uK PSRAM %uK %uMHz",
+                     static_cast<unsigned>(st.free_dram_kb),
+                     static_cast<unsigned>(st.free_psram_kb),
+                     static_cast<unsigned>(st.cpu_mhz));
+            snprintf(lines[4], sizeof(lines[4]), "%s",
+                     st.coredump_present ? "COREDUMP PRESENT! SEE HUB"
+                                         : (st.sound_enabled ? "SND:ON  HOLD B: MUTE/TEST"
+                                                             : "SND:MUTE HOLD B: UNMUTE"));
+        } else if (sub == 1U) {
+            if (st.log_line_count == 0U) {
+                snprintf(lines[0], sizeof(lines[0]), "EVENT RING LOG (2/3)");
+                snprintf(lines[1], sizeof(lines[1]), "(no entries recorded yet)");
+            } else {
+                for (int i = 0; i < 5; ++i) {
+                    if (i < st.log_line_count) {
+                        snprintf(lines[i], sizeof(lines[i]), "%s", st.log_lines[i]);
+                    }
+                }
+            }
+        } else {
+            snprintf(lines[0], sizeof(lines[0]), "WEB & USB SETUP HUB (3/3)");
+            snprintf(lines[1], sizeof(lines[1]), "PORTAL: %s",
+                     st.portal_active ? (st.portal_ip[0] != '\0' ? st.portal_ip : "192.168.4.1")
+                                      : "OFF (HOLD B: AP)");
+            snprintf(lines[2], sizeof(lines[2]), "SND:%s HAP:%s CHM:%s TLT:%s",
+                     st.sound_enabled ? "Y" : "N",
+                     st.haptic_enabled ? "Y" : "N",
+                     st.hourly_chime ? "Y" : "N",
+                     st.tilt_wake_enabled ? "Y" : "N");
+            snprintf(lines[3], sizeof(lines[3]), "STK HWM:%u  STRIKES:%u",
+                     static_cast<unsigned>(st.stack_hwm_words),
+                     static_cast<unsigned>(st.boot_strikes));
+            snprintf(lines[4], sizeof(lines[4]), "HTML HUB: USB COM OR WI-FI");
+        }
         for (int i = 0; i < 5; ++i) {
+            lv_label_set_text(s_sys_lines[i], lines[i]);
             lv_obj_set_style_text_color(s_sys_lines[i], lcd_ink, LV_PART_MAIN);
         }
     } else {
@@ -1327,6 +1542,18 @@ void refresh_ui() {
             lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
             lv_label_set_text(s_lcd_badge_label,
                               st.stopwatch_running ? "STW RUN" : "STW PAU");
+        } else if (s_mode == FaceMode::Timer) {
+            lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
+            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
+            const unsigned pm = static_cast<unsigned>(
+                kTimerPresetSeconds[st.timer_preset_idx < kTimerPresetCount ? st.timer_preset_idx : 3U] / 60U);
+            char tbadge[12];
+            if (st.timer_finished) {
+                snprintf(tbadge, sizeof(tbadge), "TMR END");
+            } else {
+                snprintf(tbadge, sizeof(tbadge), "TMR %uM", pm);
+            }
+            lv_label_set_text(s_lcd_badge_label, tbadge);
         } else {
             lv_obj_set_hidden(s_lcd_humidity_pct_label, false);
             lv_label_set_text(s_lcd_humidity_pct_label,
@@ -1335,8 +1562,21 @@ void refresh_ui() {
             lv_label_set_text(s_lcd_badge_label, "24H");
         }
 
-        lv_label_set_text(s_lcd_col1_tag, "RISE");
-        lv_label_set_text(s_lcd_col2_tag, "SET");
+        if (s_mode == FaceMode::Stopwatch && st.lap_count > 0U) {
+            char ltag[12];
+            snprintf(ltag, sizeof(ltag), "LAP %u/%u",
+                     static_cast<unsigned>(st.lap_view + 1U),
+                     static_cast<unsigned>(st.lap_count));
+            lv_label_set_text(s_lcd_col1_tag, ltag);
+            lv_label_set_text(s_lcd_col2_tag, ".CS");
+        } else if (s_mode == FaceMode::Timer) {
+            lv_label_set_text(s_lcd_col1_tag, "END");
+            lv_label_set_text(s_lcd_col2_tag, "PRESET");
+        } else {
+            lv_label_set_text(s_lcd_col1_tag, "RISE");
+            lv_label_set_text(s_lcd_col2_tag, "SET");
+        }
+
         if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
             st.weather.hourly[s_forecast_page - 1].valid) {
             static const char * kRainTags[3] = {"+3H %", "+6H %", "+12H%"};
@@ -1425,16 +1665,16 @@ void create(lv_obj_t * parent) {
                                    kWeatherBayW, kWeatherBayH);
 
     // Top canopy CASIO label (F-91W gold italicized wordmark is painted on s_chrome_canvas).
-    lv_obj_t * casio_label = make_label(s_root, "CASIO", 146, 42, 96, 26,
-                                        &lv_font_montserrat_20,
-                                        lv_color_hex(0xF6F8FA), LV_TEXT_ALIGN_LEFT);
-    lv_obj_set_style_text_letter_space(casio_label, 2, LV_PART_MAIN);
+    s_casio_top_label = make_label(s_root, "CASIO", 146, 42, 96, 26,
+                                   &lv_font_montserrat_20,
+                                   lv_color_hex(0xF6F8FA), LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_text_letter_space(s_casio_top_label, 2, LV_PART_MAIN);
 
     // Sub-canopy & lower action cues.
     s_mode_top_label = make_label(s_root, "MODE", 110, 84, 98, 18,
                                   &lv_font_montserrat_14,
                                   lv_color_hex(0xE0E5EC), LV_TEXT_ALIGN_LEFT);
-    s_brand_right_label = make_label(s_root, "ZURICH", 280, 83, 94, 18,
+    s_brand_right_label = make_label(s_root, "ZURICH", 270, 83, 104, 18,
                                      &lv_font_montserrat_14,
                                      lv_color_hex(0x8E99A8), LV_TEXT_ALIGN_RIGHT);
     lv_obj_set_style_text_letter_space(s_brand_right_label, 1, LV_PART_MAIN);
@@ -1442,6 +1682,9 @@ void create(lv_obj_t * parent) {
     s_left_wing_label = make_label(s_root, "--", kLeftWingX, kWingY + 48, kWingW, 16,
                                    &lv_font_montserrat_12,
                                    lv_color_hex(0x6D9DF2), LV_TEXT_ALIGN_CENTER);
+    s_right_wing_label = make_label(s_root, "BLE", kRightWingX, kWingY + 48, kWingW, 16,
+                                    &lv_font_montserrat_12,
+                                    lv_color_hex(0x647082), LV_TEXT_ALIGN_CENTER);
 
     s_bottom_left_label = make_label(s_root, "LIGHT", 110, 368, 86, 18,
                                      &lv_font_montserrat_14,
@@ -1458,7 +1701,7 @@ void create(lv_obj_t * parent) {
         make_label(s_root, "24H", kLcdCanvasX + 224, kLcdCanvasY + 59, 78, 16,
                    &lv_font_montserrat_14, lv_color_hex(0x181E24), LV_TEXT_ALIGN_RIGHT);
     s_lcd_el_label =
-        make_label(s_root, "", kLcdCanvasX + 240, kLcdCanvasY + 78, 62, 14,
+        make_label(s_root, "", kLcdCanvasX + 246, kLcdCanvasY + 78, 56, 14,
                    &lv_font_montserrat_12, lv_color_hex(0x181E24), LV_TEXT_ALIGN_RIGHT);
 
     s_lcd_col1_tag =
@@ -1507,9 +1750,16 @@ void set_state(const State & state) {
 void cycle_mode() {
     switch (s_mode) {
         case FaceMode::Clock: s_mode = FaceMode::Stopwatch; break;
-        case FaceMode::Stopwatch: s_mode = FaceMode::System; break;
+        case FaceMode::Stopwatch: s_mode = FaceMode::Timer; break;
+        case FaceMode::Timer: s_mode = FaceMode::System; break;
         case FaceMode::System: s_mode = FaceMode::Clock; break;
     }
+    if (s_has_state) refresh_ui();
+}
+
+void set_mode(FaceMode mode) {
+    if (s_mode == mode) return;
+    s_mode = mode;
     if (s_has_state) refresh_ui();
 }
 

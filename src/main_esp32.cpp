@@ -3,46 +3,65 @@
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <driver/gpio.h>
 #include <esp_bt.h>
 #include <esp_bt_main.h>
+#include <esp_heap_caps.h>
+#include <esp_sleep.h>
 #include <esp_system.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 
 #include "hw/device_display.h"
+#include "hw/device_feedback.h"
+#include "hw/device_portal.h"
+#include "hw/device_storage.h"
 #include "open_meteo_root_ca.h"
 #include "ui/watch_face.h"
-#include "watch_config.h"
 #include "watch/watch_state.h"
 
 namespace {
 
 constexpr uint32_t kUiRefreshMs = 250;
-constexpr uint32_t kStopwatchUiRefreshMs = 50;
-constexpr uint32_t kElBacklightMs = 5000;
+constexpr uint32_t kFastUiRefreshMs = 50;
+constexpr uint32_t kAodUiRefreshMs = 1000;
 constexpr uint32_t kWeatherRefreshMs = 15u * 60u * 1000u;
 constexpr uint32_t kWeatherRetryMs = 60u * 1000u;
 constexpr uint32_t kWifiRetryMs = 30000;
 constexpr uint32_t kDiagnosticIntervalMs = 5000;
+constexpr uint32_t kBootHealthyConfirmMs = 10000;
+constexpr uint32_t kPowerPollMs = 1000;
 constexpr int kMaxWeatherResponseBytes = 16384;
 
 watch::State s_state;
+watch::WatchConfig s_config;
+watch::hw::BootHealth s_boot_health;
+watch::ChronoSession s_chrono;
+watch::CountdownTimer s_timer;
+
+uint32_t s_boot_ms = 0;
 uint32_t s_last_ui_ms = 0;
 uint32_t s_last_weather_attempt_ms = 0;
 uint32_t s_last_wifi_attempt_ms = 0;
 uint32_t s_last_diagnostic_ms = 0;
+uint32_t s_last_power_poll_ms = 0;
 uint32_t s_last_lv_tick_ms = 0;
-uint32_t s_stopwatch_start_ms = 0;
-uint32_t s_stopwatch_base_ms = 0;
+uint32_t s_last_loop_ms = 0;
+uint32_t s_last_activity_ms = 0;
 uint32_t s_el_started_ms = 0;
+uint32_t s_last_alarm_burst_ms = 0;
+
 uint8_t s_base_brightness = 180;
-bool s_stopwatch_running = false;
+uint8_t s_current_cpu_mhz = 240;
+int16_t s_last_chime_hour = -1;
 bool s_el_prev_on = false;
 bool s_wifi_has_ip = false;
 bool s_ntp_requested = false;
 bool s_rtc_synced = false;
 bool s_weather_attempted = false;
 bool s_weather_last_ok = false;
+bool s_wifi_listener_registered = false;
 
 const char * reset_reason_name(esp_reset_reason_t reason) {
     switch (reason) {
@@ -50,9 +69,9 @@ const char * reset_reason_name(esp_reset_reason_t reason) {
     case ESP_RST_POWERON: return "power-on";
     case ESP_RST_EXT: return "external";
     case ESP_RST_SW: return "software";
-    case ESP_RST_PANIC: return "panic/exception";
-    case ESP_RST_INT_WDT: return "interrupt-watchdog";
-    case ESP_RST_TASK_WDT: return "task-watchdog";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int-wdt";
+    case ESP_RST_TASK_WDT: return "task-wdt";
     case ESP_RST_WDT: return "watchdog";
     case ESP_RST_DEEPSLEEP: return "deep-sleep";
     case ESP_RST_BROWNOUT: return "brownout";
@@ -61,8 +80,64 @@ const char * reset_reason_name(esp_reset_reason_t reason) {
 }
 
 bool configured_location() {
-    return WATCH_LATITUDE >= -90.0 && WATCH_LATITUDE <= 90.0 &&
-           WATCH_LONGITUDE >= -180.0 && WATCH_LONGITUDE <= 180.0;
+    return isfinite(s_config.latitude) && isfinite(s_config.longitude) &&
+           s_config.latitude >= -90.0 && s_config.latitude <= 90.0 &&
+           s_config.longitude >= -180.0 && s_config.longitude <= 180.0;
+}
+
+void apply_cpu_freq(uint32_t target_mhz) {
+    if (target_mhz == s_current_cpu_mhz) return;
+    setCpuFrequencyMhz(target_mhz);
+    s_current_cpu_mhz = static_cast<uint8_t>(getCpuFrequencyMhz());
+    s_state.cpu_mhz = s_current_cpu_mhz;
+}
+
+void sync_config_into_state() {
+    snprintf(s_state.city, sizeof(s_state.city), "%s",
+             s_config.city[0] != '\0' ? s_config.city : "ZURICH");
+    s_state.sound_enabled = s_config.speaker_enabled;
+    s_state.haptic_enabled = s_config.haptic_enabled;
+    s_state.hourly_chime = s_config.hourly_chime;
+    s_state.tilt_wake_enabled = s_config.tilt_wake_enabled;
+}
+
+void sync_runtime_models_into_state() {
+    s_state.stopwatch_running = s_chrono.running;
+    s_state.stopwatch_ms = s_chrono.elapsed_ms;
+    s_state.lap_count = s_chrono.lap_count;
+    s_state.lap_view = s_chrono.view_lap;
+    for (size_t i = 0; i < watch::kMaxChronoLaps; ++i) {
+        s_state.laps_ms[i] = s_chrono.laps_ms[i];
+    }
+
+    s_state.timer_running = s_timer.running;
+    s_state.timer_finished = s_timer.finished;
+    s_state.timer_remaining_ms = s_timer.remaining_ms;
+    s_state.timer_preset_idx = s_timer.preset_idx;
+
+    s_state.portal_active = watch::hw::portal_is_active();
+    watch::hw::portal_address(s_state.portal_ip, sizeof(s_state.portal_ip));
+    watch::copy_recent_logs_to_state(&s_state);
+}
+
+void sync_feedback_config() {
+    watch::hw::FeedbackSettings fb{};
+    fb.haptic_enabled = s_config.haptic_enabled;
+    fb.speaker_enabled = s_config.speaker_enabled;
+    fb.hourly_chime = s_config.hourly_chime;
+    fb.tilt_wake_enabled = s_config.tilt_wake_enabled;
+    watch::hw::apply_feedback_settings(fb);
+    sync_config_into_state();
+}
+
+void mark_user_activity(uint32_t now_ms) {
+    s_last_activity_ms = now_ms;
+    if (s_state.aod_active) {
+        s_state.aod_active = false;
+        M5.Display.setBrightness(watch::ui::el_backlight_active() ? 255 : s_base_brightness);
+        apply_cpu_freq(240);
+        watch::ui::set_state(s_state);
+    }
 }
 
 bool enable_bluetooth() {
@@ -92,16 +167,21 @@ void log_wifi_event(arduino_event_id_t event, arduino_event_info_t info) {
     switch (event) {
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
         Serial.println("[wifi] associated with access point.");
+        watch::log_push("WiFi associated");
         break;
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
         s_wifi_has_ip = true;
-        Serial.println("[wifi] received an IP address.");
+        Serial.printf("[wifi] IP=%s\n", WiFi.localIP().toString().c_str());
+        watch::log_push_fmt("IP %s", WiFi.localIP().toString().c_str());
         break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
         s_wifi_has_ip = false;
         Serial.printf("[wifi] disconnected; reason=%u\n",
                       static_cast<unsigned>(
                           info.wifi_sta_disconnected.reason));
+        watch::log_push_fmt("WiFi disc r=%u",
+                            static_cast<unsigned>(
+                                info.wifi_sta_disconnected.reason));
         break;
     default:
         break;
@@ -109,37 +189,56 @@ void log_wifi_event(arduino_event_id_t event, arduino_event_info_t info) {
 }
 
 void start_wifi() {
-    WiFi.onEvent(log_wifi_event);
-    WiFi.mode(WIFI_STA);
-    if (strlen(WATCH_WIFI_SSID) == 0) {
-        Serial.println("Wi-Fi is offline: set WATCH_WIFI_SSID and password in watch_config.h.");
+    if (!s_wifi_listener_registered) {
+        WiFi.onEvent(log_wifi_event);
+        s_wifi_listener_registered = true;
+    }
+    if (s_boot_health.safe_mode) {
+        WiFi.mode(WIFI_OFF);
         return;
     }
-    WiFi.begin(WATCH_WIFI_SSID, WATCH_WIFI_PASSWORD);
+    if (strlen(s_config.wifi_ssid) == 0) {
+        WiFi.disconnect(true);
+        if (!watch::hw::portal_softap_active()) {
+            WiFi.mode(WIFI_OFF);
+        }
+        Serial.println("Wi-Fi is offline: set SSID in watch_config.h or Web/USB Hub.");
+        return;
+    }
+    WiFi.mode(watch::hw::portal_softap_active() ? WIFI_AP_STA : WIFI_STA);
+    WiFi.begin(s_config.wifi_ssid, s_config.wifi_password);
     s_last_wifi_attempt_ms = millis();
-    Serial.println("Connecting to configured Wi-Fi.");
+    Serial.printf("Connecting to Wi-Fi SSID '%s'.\n", s_config.wifi_ssid);
+    watch::log_push_fmt("WiFi: %.16s", s_config.wifi_ssid);
 }
 
 void update_network() {
+    if (s_boot_health.safe_mode || strlen(s_config.wifi_ssid) == 0) {
+        s_state.wifi_connected = false;
+        s_state.wifi_rssi = 0;
+        s_wifi_has_ip = false;
+        return;
+    }
+
     const uint32_t now = millis();
     if (WiFi.status() == WL_CONNECTED) {
         s_state.wifi_connected = true;
         s_state.wifi_rssi = static_cast<int8_t>(WiFi.RSSI());
         if (!s_ntp_requested) {
-            configTzTime(WATCH_TIMEZONE, "pool.ntp.org", "time.cloudflare.com");
+            configTzTime(s_config.timezone, "pool.ntp.org", "time.cloudflare.com");
             s_ntp_requested = true;
             s_rtc_synced = false;
             Serial.println("Requested network time synchronization.");
+            watch::log_push("NTP sync started");
         }
     } else {
         s_state.wifi_connected = false;
         s_state.wifi_rssi = 0;
         s_wifi_has_ip = false;
         s_ntp_requested = false;
-        if (strlen(WATCH_WIFI_SSID) != 0 &&
-            now - s_last_wifi_attempt_ms >= kWifiRetryMs) {
+        if (now - s_last_wifi_attempt_ms >= kWifiRetryMs) {
             WiFi.disconnect(false);
-            WiFi.begin(WATCH_WIFI_SSID, WATCH_WIFI_PASSWORD);
+            WiFi.begin(s_config.wifi_ssid, s_config.wifi_password);
             s_last_wifi_attempt_ms = now;
             Serial.println("Retrying Wi-Fi connection.");
         }
@@ -199,12 +298,13 @@ bool fetch_weather() {
         "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code"
         "&hourly=temperature_2m,weather_code,precipitation_probability"
         "&daily=sunrise,sunset&forecast_hours=16&forecast_days=1&timezone=auto",
-        WATCH_LATITUDE, WATCH_LONGITUDE);
+        s_config.latitude, s_config.longitude);
     if (length <= 0 || static_cast<size_t>(length) >= sizeof(url)) {
         Serial.println("Weather URL exceeded its buffer.");
         return false;
     }
 
+    apply_cpu_freq(240);
     WiFiClientSecure client;
     client.setCACert(watch::hw::kOpenMeteoRootCa);
     HTTPClient http;
@@ -219,6 +319,7 @@ bool fetch_weather() {
     if (status != HTTP_CODE_OK) {
         Serial.printf("Open-Meteo request failed: %s (%d)\n",
                       HTTPClient::errorToString(status).c_str(), status);
+        watch::log_push_fmt("Wx HTTP %d", status);
         http.end();
         return false;
     }
@@ -244,55 +345,327 @@ bool fetch_weather() {
                   weather.sun_times_valid ? "yes" : "no",
                   weather.humidity_valid ? "yes" : "no",
                   weather.wind_valid ? "yes" : "no");
+    watch::log_push_fmt("Wx OK %.0fC %u%%",
+                        static_cast<double>(weather.temperature_c),
+                        static_cast<unsigned>(weather.humidity_percent));
     return true;
 }
 
-void update_battery() {
+void update_power_and_memory() {
     const int32_t level = M5.Power.getBatteryLevel();
     s_state.battery_valid = level >= 0;
     if (s_state.battery_valid) {
         s_state.battery_percent = static_cast<uint8_t>(
             level > 100 ? 100 : level);
     }
+    const int16_t bat_mv = M5.Power.getBatteryVoltage();
+    const int16_t vbus_mv = M5.Power.getVBUSVoltage();
+    s_state.battery_mv = bat_mv > 0 ? static_cast<uint16_t>(bat_mv) : 0U;
+    s_state.vbus_mv = vbus_mv > 0 ? static_cast<uint16_t>(vbus_mv) : 0U;
+    s_state.battery_charging = M5.Power.isCharging();
+
+    s_state.free_dram_kb = static_cast<uint16_t>(
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U);
+    s_state.free_psram_kb = static_cast<uint16_t>(
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U);
+    s_state.stack_hwm_words = static_cast<uint16_t>(
+        uxTaskGetStackHighWaterMark(nullptr));
+    s_state.cpu_mhz = static_cast<uint8_t>(getCpuFrequencyMhz());
+}
+
+void record_lap_action() {
+    if (watch::chrono_record_lap(&s_chrono)) {
+        watch::hw::play_lap_feedback();
+        watch::log_push_fmt("Lap %u: %lu.%02lus",
+                            static_cast<unsigned>(s_chrono.lap_count),
+                            static_cast<unsigned long>(s_chrono.elapsed_ms / 1000U),
+                            static_cast<unsigned long>((s_chrono.elapsed_ms / 10U) % 100U));
+    }
 }
 
 void handle_buttons(uint32_t now) {
+    bool activity = false;
+
     if (M5.BtnA.wasPressed()) {
+        activity = true;
+        if (s_state.aod_active) {
+            mark_user_activity(now);
+            watch::hw::play_key_chirp();
+            return;
+        }
+        if (s_timer.finished) {
+            watch::timer_reset(&s_timer);
+        }
         watch::ui::cycle_mode();
+        watch::hw::play_key_chirp();
+        sync_runtime_models_into_state();
+        watch::ui::set_state(s_state);
     }
-    if (watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch) {
+
+    const auto mode = watch::ui::current_mode();
+    if (mode == watch::ui::FaceMode::Stopwatch) {
         if (M5.BtnB.wasHold()) {
-            s_stopwatch_running = false;
-            s_stopwatch_base_ms = 0;
-            s_state.stopwatch_running = false;
-            s_state.stopwatch_ms = 0;
+            activity = true;
+            watch::chrono_reset(&s_chrono);
+            watch::hw::play_key_chirp();
+            watch::log_push("Chrono reset");
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        } else if (M5.BtnB.wasDoubleClicked()) {
+            activity = true;
+            if (s_chrono.running) {
+                record_lap_action();
+            } else if (s_chrono.lap_count > 0U) {
+                watch::chrono_cycle_lap(&s_chrono);
+                watch::hw::play_key_chirp();
+            }
+            sync_runtime_models_into_state();
             watch::ui::set_state(s_state);
         } else if (M5.BtnB.wasClicked()) {
-            if (s_stopwatch_running) {
-                s_stopwatch_base_ms += (now - s_stopwatch_start_ms);
-                s_stopwatch_running = false;
-            } else {
-                s_stopwatch_start_ms = now;
-                s_stopwatch_running = true;
-            }
-            s_state.stopwatch_running = s_stopwatch_running;
-            s_state.stopwatch_ms = s_stopwatch_base_ms;
+            activity = true;
+            s_chrono.running = !s_chrono.running;
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
             watch::ui::set_state(s_state);
         }
-    } else if (M5.BtnB.wasPressed()) {
-        watch::ui::cycle_forecast_page();
+    } else if (mode == watch::ui::FaceMode::Timer) {
+        if (M5.BtnB.wasHold()) {
+            activity = true;
+            watch::timer_cycle_preset(&s_timer);
+            s_config.timer_preset_idx = s_timer.preset_idx;
+            watch::hw::save_watch_config(s_config);
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        } else if (M5.BtnB.wasDoubleClicked()) {
+            activity = true;
+            watch::timer_reset(&s_timer);
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        } else if (M5.BtnB.wasClicked()) {
+            activity = true;
+            watch::timer_toggle(&s_timer);
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        }
+    } else if (mode == watch::ui::FaceMode::System) {
+        if (M5.BtnB.wasHold()) {
+            activity = true;
+            if (s_state.sys_subpage == 0U) {
+                const bool mute = !s_config.speaker_enabled;
+                s_config.speaker_enabled = mute;
+                s_config.hourly_chime = mute;
+                watch::hw::save_watch_config(s_config);
+                sync_feedback_config();
+                watch::log_push(mute ? "Sound ON" : "Sound MUTED");
+                watch::hw::trigger_haptic_pulse(35);
+                if (mute) watch::hw::play_key_chirp();
+            } else if (s_state.sys_subpage == 1U) {
+                watch::log_clear();
+                watch::log_push("Logs cleared");
+                watch::hw::play_key_chirp();
+            } else {
+                if (watch::hw::portal_is_active()) {
+                    watch::hw::stop_portal();
+                } else {
+                    watch::hw::start_portal(true);
+                }
+                watch::hw::play_key_chirp();
+            }
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        } else if (M5.BtnB.wasClicked()) {
+            activity = true;
+            s_state.sys_subpage = static_cast<uint8_t>((s_state.sys_subpage + 1U) % 3U);
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        }
+    } else {
+        if (M5.BtnB.wasPressed()) {
+            activity = true;
+            if (s_state.aod_active) {
+                mark_user_activity(now);
+            } else {
+                watch::ui::cycle_forecast_page();
+            }
+            watch::hw::play_key_chirp();
+        }
     }
+
+    if (M5.Touch.getDetail().wasPressed()) {
+        activity = true;
+        if (s_timer.finished) {
+            watch::timer_reset(&s_timer);
+        }
+    }
+
+    if (activity) {
+        mark_user_activity(now);
+    }
+}
+
+void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
+    bool refresh = false;
+    if (ev.reset_config_requested) {
+        watch::hw::reset_watch_config_defaults(&s_config);
+        sync_config_into_state();
+        sync_feedback_config();
+        s_weather_attempted = false;
+        s_ntp_requested = false;
+        start_wifi();
+        watch::log_push("Config reset NVS");
+        refresh = true;
+    }
+    if (ev.config_changed) {
+        sync_config_into_state();
+        watch::timer_init(&s_timer, s_config.timer_preset_idx);
+        s_weather_attempted = false;
+        refresh = true;
+    }
+    if (ev.feedback_changed) {
+        sync_feedback_config();
+        refresh = true;
+    }
+    if (ev.network_changed) {
+        s_ntp_requested = false;
+        start_wifi();
+        refresh = true;
+    }
+    if (ev.erase_coredump_requested) {
+        if (watch::hw::erase_coredump()) {
+            s_state.coredump_present = false;
+            s_boot_health.coredump_present = false;
+            s_boot_health.coredump_summary[0] = '\0';
+            watch::log_push("Coredump erased");
+            refresh = true;
+        }
+    }
+    if (ev.portal_toggle_requested) {
+        if (ev.portal_enable_value) {
+            watch::hw::start_portal(true);
+        } else {
+            watch::hw::stop_portal();
+        }
+        refresh = true;
+    }
+    if (ev.test_beep) {
+        watch::hw::trigger_tone(3800, 90);
+        mark_user_activity(now);
+    }
+    if (ev.test_haptic) {
+        watch::hw::trigger_haptic_pulse(70, 220);
+        mark_user_activity(now);
+    }
+    if (ev.toggle_el) {
+        watch::ui::toggle_el_backlight();
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.cycle_mode) {
+        watch::ui::cycle_mode();
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.cycle_forecast) {
+        watch::ui::cycle_forecast_page();
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.chrono_lap) {
+        record_lap_action();
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.timer_toggle) {
+        watch::timer_toggle(&s_timer);
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.timer_reset) {
+        watch::timer_reset(&s_timer);
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.reset_steps) {
+        watch::hw::reset_step_count();
+        s_state.step_count = 0;
+        refresh = true;
+    }
+    if (refresh) {
+        sync_runtime_models_into_state();
+        watch::ui::set_state(s_state);
+    }
+}
+
+void maybe_enter_battery_light_sleep(uint32_t now) {
+    if (s_config.sleep_timeout_s == 0U) return;
+    if (s_state.vbus_mv >= 4000U || s_state.battery_charging) return;
+    if (s_chrono.running || s_timer.running || s_timer.finished) return;
+    if (watch::hw::portal_is_active() || watch::ui::el_backlight_active()) return;
+    if (now - s_last_activity_ms < static_cast<uint32_t>(s_config.sleep_timeout_s) * 1000UL) {
+        return;
+    }
+
+    Serial.println("[power] entering battery light sleep (wake: BtnA/BtnB)");
+    watch::log_push("Light sleep");
+    Serial.flush();
+    watch::hw::stop_all_feedback();
+
+    M5.Display.sleep();
+    gpio_wakeup_enable(GPIO_NUM_1, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable(GPIO_NUM_2, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    esp_light_sleep_start();
+
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    gpio_wakeup_disable(GPIO_NUM_1);
+    gpio_wakeup_disable(GPIO_NUM_2);
+    M5.Display.wakeup();
+
+    const uint32_t wake_ms = millis();
+    s_last_loop_ms = wake_ms;
+    s_last_lv_tick_ms = wake_ms;
+    s_state.aod_active = false;
+    M5.Display.setBrightness(s_base_brightness);
+    mark_user_activity(wake_ms);
+    M5.update();
+    read_clock(&s_state);
+    update_power_and_memory();
+    sync_runtime_models_into_state();
+    watch::ui::set_state(s_state);
+    watch::log_push("Woke from sleep");
 }
 
 }  // namespace
 
 void setup() {
     Serial.begin(115200);
+    s_boot_ms = millis();
     const esp_reset_reason_t reset_reason = esp_reset_reason();
-    Serial.printf("[boot] reset_reason=%s (%d), previous_exception=%s\n",
+    s_boot_health = watch::hw::begin_storage(reset_reason);
+    watch::hw::load_watch_config(&s_config);
+    watch::timer_init(&s_timer, s_config.timer_preset_idx);
+
+    s_state.safe_mode = s_boot_health.safe_mode;
+    s_state.coredump_present = s_boot_health.coredump_present;
+    s_state.boot_strikes = s_boot_health.boot_strikes;
+    sync_config_into_state();
+    watch::log_push_fmt("Boot %s s=%u", reset_reason_name(reset_reason),
+                        static_cast<unsigned>(s_boot_health.boot_strikes));
+
+    Serial.printf("[boot] reset_reason=%s (%d), strikes=%u, safe_mode=%s, coredump=%s\n",
                   reset_reason_name(reset_reason),
                   static_cast<int>(reset_reason),
-                  reset_reason == ESP_RST_PANIC ? "yes" : "no");
+                  static_cast<unsigned>(s_boot_health.boot_strikes),
+                  s_boot_health.safe_mode ? "YES" : "no",
+                  s_boot_health.coredump_present ? s_boot_health.coredump_summary : "none");
+    if (s_boot_health.coredump_present) {
+        watch::log_push(s_boot_health.coredump_summary);
+    }
+
     if (!watch::hw::begin_display()) {
         Serial.println("Display setup failed; stopping before UI startup.");
         while (true) delay(1000);
@@ -301,78 +674,198 @@ void setup() {
     watch::ui::create(lv_screen_active());
     s_base_brightness = M5.Display.getBrightness();
     if (s_base_brightness == 0) s_base_brightness = 180;
-    s_state.bluetooth_enabled = enable_bluetooth();
-    if (!s_state.bluetooth_enabled) {
-        Serial.println("BLE radio could not be enabled.");
+
+    watch::hw::FeedbackSettings fb{};
+    fb.haptic_enabled = s_config.haptic_enabled;
+    fb.speaker_enabled = s_config.speaker_enabled;
+    fb.hourly_chime = s_config.hourly_chime;
+    fb.tilt_wake_enabled = s_config.tilt_wake_enabled;
+    watch::hw::begin_feedback(fb);
+    s_state.imu_available = watch::hw::imu_available();
+
+    if (!s_boot_health.safe_mode) {
+        s_state.bluetooth_enabled = enable_bluetooth();
+        if (!s_state.bluetooth_enabled) {
+            Serial.println("BLE radio could not be enabled.");
+        }
+        start_wifi();
+        update_network();
+    } else {
+        Serial.println("[safe-mode] Radios skipped after >=3 crash strikes.");
+        watch::log_push("SAFE MODE active");
     }
-    start_wifi();
-    update_network();
+
     read_clock(&s_state);
-    update_battery();
+    update_power_and_memory();
+    sync_runtime_models_into_state();
     watch::ui::set_state(s_state);
     lv_timer_handler();
-    s_last_lv_tick_ms = millis();
+
+    const uint32_t now = millis();
+    s_last_lv_tick_ms = now;
+    s_last_loop_ms = now;
+    s_last_activity_ms = now;
     Serial.println("CASIO-style watch face ready.");
 }
 
 void loop() {
     watch::hw::poll_display();
     const uint32_t now = millis();
+    const uint32_t dt_ms = now - s_last_loop_ms;
+    s_last_loop_ms = now;
     lv_tick_inc(now - s_last_lv_tick_ms);
     s_last_lv_tick_ms = now;
+
+    if (now - s_boot_ms >= kBootHealthyConfirmMs) {
+        watch::hw::mark_boot_healthy();
+        if (s_state.boot_strikes != 0 && !s_state.safe_mode) {
+            s_state.boot_strikes = 0;
+        }
+    }
+
+    if (s_chrono.running) {
+        s_chrono.elapsed_ms += dt_ms;
+    }
+    if (watch::timer_tick(&s_timer, dt_ms)) {
+        mark_user_activity(now);
+        watch::ui::set_mode(watch::ui::FaceMode::Timer);
+        watch::hw::play_alarm_burst();
+        s_last_alarm_burst_ms = now;
+        watch::log_push("Timer finished!");
+    }
+    if (s_timer.finished && (now - s_last_alarm_burst_ms >= 2200U)) {
+        watch::hw::play_alarm_burst();
+        s_last_alarm_burst_ms = now;
+    }
+
     handle_buttons(now);
+
+    const auto imu = watch::hw::poll_feedback(
+        now, s_state.aod_active || (now - s_last_activity_ms >= 3000U));
+    s_state.imu_available = imu.available;
+    s_state.step_count = imu.step_count;
+    if (imu.tilt_wake_triggered) {
+        mark_user_activity(now);
+        if (!watch::ui::el_backlight_active()) {
+            watch::ui::set_el_backlight(true);
+        }
+    }
+    if (imu.shake_triggered &&
+        watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch &&
+        s_chrono.running) {
+        mark_user_activity(now);
+        record_lap_action();
+    }
+
+    watch::hw::PortalRuntimeContext pctx{};
+    pctx.state = &s_state;
+    pctx.config = &s_config;
+    pctx.coredump_summary = s_boot_health.coredump_summary;
+    pctx.reset_reason = reset_reason_name(esp_reset_reason());
+    const auto portal_ev = watch::hw::poll_portal_and_serial(pctx);
+    apply_portal_events(portal_ev, now);
+
     update_network();
     read_clock(&s_state);
-    update_battery();
+    if (now - s_last_power_poll_ms >= kPowerPollMs) {
+        s_last_power_poll_ms = now;
+        update_power_and_memory();
+    }
 
-    s_state.stopwatch_running = s_stopwatch_running;
-    s_state.stopwatch_ms = s_stopwatch_running
-                               ? (s_stopwatch_base_ms + (now - s_stopwatch_start_ms))
-                               : s_stopwatch_base_ms;
+    // Top-of-hour Casio hourly chime.
+    if (s_state.time_valid && s_state.minute == 0U && s_state.second <= 1U &&
+        s_last_chime_hour != static_cast<int16_t>(s_state.hour)) {
+        s_last_chime_hour = static_cast<int16_t>(s_state.hour);
+        if (s_config.hourly_chime) {
+            watch::hw::play_hourly_chime();
+            watch::log_push_fmt("Chime %02u:00", static_cast<unsigned>(s_state.hour));
+        }
+    } else if (s_state.time_valid && s_state.minute != 0U) {
+        s_last_chime_hour = -1;
+    }
 
+    // EL backlight timeout controlled dynamically by NVS setting.
+    const uint32_t el_timeout_ms =
+        static_cast<uint32_t>(s_config.el_backlight_s) * 1000UL;
     const bool el_now = watch::ui::el_backlight_active();
     if (el_now && !s_el_prev_on) {
         s_el_started_ms = now;
         M5.Display.setBrightness(255);
-    } else if (el_now && (now - s_el_started_ms >= kElBacklightMs)) {
+    } else if (el_now && (now - s_el_started_ms >= el_timeout_ms)) {
         watch::ui::set_el_backlight(false);
-        M5.Display.setBrightness(s_base_brightness);
+        M5.Display.setBrightness(s_state.aod_active ? 28 : s_base_brightness);
     } else if (!el_now && s_el_prev_on) {
-        M5.Display.setBrightness(s_base_brightness);
+        M5.Display.setBrightness(s_state.aod_active ? 28 : s_base_brightness);
     }
     s_el_prev_on = watch::ui::el_backlight_active();
 
+    // Adaptive CPU clock & AOD transition.
+    const bool busy =
+        s_chrono.running || s_timer.running || s_timer.finished ||
+        watch::hw::portal_is_active() || s_el_prev_on ||
+        (now - s_last_activity_ms < 4000U);
+    apply_cpu_freq(busy ? 240 : 80);
+
+    const bool prevent_aod =
+        s_chrono.running || s_timer.running || s_timer.finished ||
+        watch::hw::portal_is_active() || s_el_prev_on ||
+        (watch::ui::current_mode() == watch::ui::FaceMode::System);
+    if (!s_state.aod_active && !prevent_aod && s_config.aod_timeout_s > 0U &&
+        (now - s_last_activity_ms >= static_cast<uint32_t>(s_config.aod_timeout_s) * 1000UL)) {
+        s_state.aod_active = true;
+        M5.Display.setBrightness(28);
+        apply_cpu_freq(80);
+        sync_runtime_models_into_state();
+        watch::ui::set_state(s_state);
+    }
+
     const uint32_t refresh_ms =
-        (watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch &&
-         s_stopwatch_running)
-            ? kStopwatchUiRefreshMs
-            : kUiRefreshMs;
+        s_state.aod_active
+            ? kAodUiRefreshMs
+            : ((s_chrono.running && watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch) ||
+                       (s_timer.running && watch::ui::current_mode() == watch::ui::FaceMode::Timer)
+                   ? kFastUiRefreshMs
+                   : kUiRefreshMs);
     if (now - s_last_ui_ms >= refresh_ms) {
         s_last_ui_ms = now;
+        sync_runtime_models_into_state();
         watch::ui::set_state(s_state);
     }
     lv_timer_handler();
 
+    maybe_enter_battery_light_sleep(millis());
+
     const uint32_t weather_interval =
         s_weather_last_ok ? kWeatherRefreshMs : kWeatherRetryMs;
-    if (s_state.wifi_connected && s_wifi_has_ip && configured_location() &&
+    if (!s_boot_health.safe_mode && s_state.wifi_connected && s_wifi_has_ip &&
+        configured_location() &&
         (!s_weather_attempted ||
          now - s_last_weather_attempt_ms >= weather_interval)) {
         s_weather_last_ok = fetch_weather();
         s_weather_attempted = true;
         s_last_weather_attempt_ms = millis();
-        if (s_weather_last_ok) watch::ui::set_state(s_state);
+        if (s_weather_last_ok) {
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        }
     }
+
     if (now - s_last_diagnostic_ms >= kDiagnosticIntervalMs) {
         s_last_diagnostic_ms = now;
         Serial.printf(
-            "[casio] uptime=%lu panel=%dx%d brightness=%u time=%s wifi=%s ble=%s\n",
+            "[casio] up=%lu dram=%uK psram=%uK hwm=%u cpu=%u bat=%u%%(%umV%s) vbus=%umV steps=%lu wifi=%s aod=%s\n",
             static_cast<unsigned long>(now),
-            M5.Display.width(), M5.Display.height(),
-            static_cast<unsigned>(M5.Display.getBrightness()),
-            s_state.time_valid ? "valid" : "unavailable",
+            static_cast<unsigned>(s_state.free_dram_kb),
+            static_cast<unsigned>(s_state.free_psram_kb),
+            static_cast<unsigned>(s_state.stack_hwm_words),
+            static_cast<unsigned>(s_state.cpu_mhz),
+            static_cast<unsigned>(s_state.battery_percent),
+            static_cast<unsigned>(s_state.battery_mv),
+            s_state.battery_charging ? "+" : "",
+            static_cast<unsigned>(s_state.vbus_mv),
+            static_cast<unsigned long>(s_state.step_count),
             s_state.wifi_connected ? "on" : "off",
-            s_state.bluetooth_enabled ? "on" : "off");
+            s_state.aod_active ? "on" : "off");
     }
-    delay(5);
+    delay(busy ? 5 : 15);
 }

@@ -12,12 +12,14 @@ namespace ui {
 enum class FaceMode : uint8_t {
     Clock = 0,
     Stopwatch = 1,
-    System = 2,
+    Timer = 2,
+    System = 3,
 };
 
 void create(lv_obj_t * parent);
 void set_state(const State & state);
 void cycle_mode();
+void set_mode(FaceMode mode);
 FaceMode current_mode();
 void cycle_forecast_page();
 uint8_t current_forecast_page();

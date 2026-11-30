@@ -1,6 +1,8 @@
 #include "watch/watch_state.h"
 
+#include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -12,6 +14,10 @@ namespace {
 constexpr uint8_t kDaysPerMonth[] = {
     31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 };
+
+char s_log_ring[kLogRingCapacity][kLogLineBytes] = {};
+size_t s_log_head = 0;   // Next slot to write.
+size_t s_log_total = 0;  // Count up to kLogRingCapacity.
 
 bool leap_year(int year) {
     return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -54,6 +60,30 @@ bool parse_iso_hm(JsonVariantConst value, uint8_t * hour_out,
     return true;
 }
 
+void copy_sanitized_upper(const char * src, char * dst, size_t dst_size) {
+    if (src == nullptr || dst == nullptr || dst_size == 0) return;
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 1 < dst_size; ++i) {
+        const unsigned char c = static_cast<unsigned char>(src[i]);
+        if (c >= 32 && c < 127) {
+            dst[j++] = static_cast<char>(toupper(c));
+        }
+    }
+    dst[j] = '\0';
+}
+
+void copy_ascii(const char * src, char * dst, size_t dst_size) {
+    if (src == nullptr || dst == nullptr || dst_size == 0) return;
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 1 < dst_size; ++i) {
+        const unsigned char c = static_cast<unsigned char>(src[i]);
+        if (c >= 32 && c < 127) {
+            dst[j++] = static_cast<char>(c);
+        }
+    }
+    dst[j] = '\0';
+}
+
 }  // namespace
 
 bool valid_date(int year, int month, int day) {
@@ -81,7 +111,6 @@ uint8_t weekday_for_date(int year, int month, int day) {
 
 uint8_t moon_phase_eighths(int year, int month, int day) {
     if (!valid_date(year, month, day)) return 0;
-    // Julian Day Number (Gregorian) referenced to 2000-01-06 18:14 UT new moon.
     const int a = (14 - month) / 12;
     const int y = year + 4800 - a;
     const int m = month + 12 * a - 3;
@@ -248,6 +277,238 @@ bool parse_open_meteo_json(const char * json, size_t length, Weather * output) {
 
     if (!parsed.current_valid && !parsed.sun_times_valid) return false;
     *output = parsed;
+    return true;
+}
+
+bool chrono_record_lap(ChronoSession * session) {
+    if (session == nullptr || !session->running) return false;
+    if (session->lap_count < kMaxChronoLaps) {
+        session->laps_ms[session->lap_count] = session->elapsed_ms;
+        session->view_lap = session->lap_count;
+        session->lap_count++;
+    } else {
+        for (size_t i = 1; i < kMaxChronoLaps; ++i) {
+            session->laps_ms[i - 1] = session->laps_ms[i];
+        }
+        session->laps_ms[kMaxChronoLaps - 1] = session->elapsed_ms;
+        session->view_lap = kMaxChronoLaps - 1;
+    }
+    return true;
+}
+
+void chrono_cycle_lap(ChronoSession * session) {
+    if (session == nullptr || session->lap_count == 0) return;
+    session->view_lap = static_cast<uint8_t>((session->view_lap + 1U) % session->lap_count);
+}
+
+void chrono_reset(ChronoSession * session) {
+    if (session == nullptr) return;
+    session->running = false;
+    session->elapsed_ms = 0;
+    for (size_t i = 0; i < kMaxChronoLaps; ++i) {
+        session->laps_ms[i] = 0;
+    }
+    session->lap_count = 0;
+    session->view_lap = 0;
+}
+
+void timer_init(CountdownTimer * timer, uint8_t preset_idx) {
+    if (timer == nullptr) return;
+    timer->preset_idx = preset_idx < kTimerPresetCount ? preset_idx : 3U;
+    timer->running = false;
+    timer->finished = false;
+    timer->remaining_ms =
+        static_cast<uint32_t>(kTimerPresetSeconds[timer->preset_idx]) * 1000U;
+}
+
+void timer_cycle_preset(CountdownTimer * timer) {
+    if (timer == nullptr) return;
+    const uint8_t next = static_cast<uint8_t>((timer->preset_idx + 1U) % kTimerPresetCount);
+    timer_init(timer, next);
+}
+
+void timer_reset(CountdownTimer * timer) {
+    if (timer == nullptr) return;
+    timer_init(timer, timer->preset_idx);
+}
+
+void timer_toggle(CountdownTimer * timer) {
+    if (timer == nullptr) return;
+    if (timer->finished || timer->remaining_ms == 0U) {
+        timer_reset(timer);
+        return;
+    }
+    timer->running = !timer->running;
+}
+
+bool timer_tick(CountdownTimer * timer, uint32_t dt_ms) {
+    if (timer == nullptr || !timer->running || timer->finished) return false;
+    if (dt_ms >= timer->remaining_ms) {
+        timer->remaining_ms = 0;
+        timer->running = false;
+        timer->finished = true;
+        return true;
+    }
+    timer->remaining_ms -= dt_ms;
+    return false;
+}
+
+void log_push(const char * line) {
+    if (line == nullptr) return;
+    char clean[kLogLineBytes];
+    size_t j = 0;
+    for (size_t i = 0; line[i] != '\0' && j + 1 < sizeof(clean); ++i) {
+        const unsigned char c = static_cast<unsigned char>(line[i]);
+        clean[j++] = (c >= 32 && c < 127) ? static_cast<char>(c) : ' ';
+    }
+    clean[j] = '\0';
+    memcpy(s_log_ring[s_log_head], clean, sizeof(clean));
+    s_log_head = (s_log_head + 1U) % kLogRingCapacity;
+    if (s_log_total < kLogRingCapacity) {
+        ++s_log_total;
+    }
+}
+
+void log_push_fmt(const char * fmt, ...) {
+    if (fmt == nullptr) return;
+    char buf[kLogLineBytes];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    log_push(buf);
+}
+
+size_t log_count() {
+    return s_log_total;
+}
+
+const char * log_newest(size_t offset_from_latest) {
+    if (offset_from_latest >= s_log_total) return "";
+    const size_t idx =
+        (s_log_head + kLogRingCapacity - 1U - offset_from_latest) % kLogRingCapacity;
+    return s_log_ring[idx];
+}
+
+void log_clear() {
+    s_log_head = 0;
+    s_log_total = 0;
+}
+
+void copy_recent_logs_to_state(State * state) {
+    if (state == nullptr) return;
+    const size_t count = s_log_total < 5U ? s_log_total : 5U;
+    state->log_line_count = static_cast<uint8_t>(count);
+    for (size_t i = 0; i < 5U; ++i) {
+        if (i < count) {
+            // Newest-last or newest-first: show most recent 5 oldest->newest so bottom is latest.
+            const char * line = log_newest(count - 1U - i);
+            snprintf(state->log_lines[i], sizeof(state->log_lines[i]), "%s", line);
+        } else {
+            state->log_lines[i][0] = '\0';
+        }
+    }
+}
+
+bool parse_watch_config_json(const char * json, size_t length, WatchConfig * config,
+                             bool allow_credentials) {
+    if (json == nullptr || length == 0 || config == nullptr) return false;
+    JsonDocument doc;
+    if (deserializeJson(doc, json, length) || !doc.is<JsonObject>()) {
+        return false;
+    }
+
+    if (doc["city"].is<const char *>()) {
+        copy_sanitized_upper(doc["city"].as<const char *>(), config->city, sizeof(config->city));
+        if (config->city[0] == '\0') snprintf(config->city, sizeof(config->city), "ZURICH");
+    }
+    if (doc["lat"].is<double>() || doc["latitude"].is<double>()) {
+        const double lat = doc["lat"].is<double>() ? doc["lat"].as<double>()
+                                                   : doc["latitude"].as<double>();
+        if (isfinite(lat) && ((lat >= -90.0 && lat <= 90.0) || lat == 999.0)) {
+            config->latitude = lat;
+        }
+    }
+    if (doc["lon"].is<double>() || doc["longitude"].is<double>()) {
+        const double lon = doc["lon"].is<double>() ? doc["lon"].as<double>()
+                                                   : doc["longitude"].as<double>();
+        if (isfinite(lon) && ((lon >= -180.0 && lon <= 180.0) || lon == 999.0)) {
+            config->longitude = lon;
+        }
+    }
+    if (doc["tz"].is<const char *>() || doc["timezone"].is<const char *>()) {
+        const char * tz = doc["tz"].is<const char *>() ? doc["tz"].as<const char *>()
+                                                       : doc["timezone"].as<const char *>();
+        if (tz != nullptr && tz[0] != '\0') {
+            copy_ascii(tz, config->timezone, sizeof(config->timezone));
+        }
+    }
+    if (allow_credentials) {
+        if (doc["ssid"].is<const char *>() || doc["wifi_ssid"].is<const char *>()) {
+            const char * ssid = doc["ssid"].is<const char *>()
+                                    ? doc["ssid"].as<const char *>()
+                                    : doc["wifi_ssid"].as<const char *>();
+            copy_ascii(ssid, config->wifi_ssid, sizeof(config->wifi_ssid));
+        }
+        const char * pass_key = doc["pass"].is<const char *>() ? "pass"
+                              : (doc["password"].is<const char *>() ? "password"
+                              : (doc["wifi_password"].is<const char *>() ? "wifi_password" : nullptr));
+        if (pass_key != nullptr) {
+            const char * pass = doc[pass_key].as<const char *>();
+            if (pass != nullptr && pass[0] != '\0') {
+                copy_ascii(pass, config->wifi_password, sizeof(config->wifi_password));
+            }
+        }
+    }
+    if (doc["haptic"].is<bool>()) config->haptic_enabled = doc["haptic"].as<bool>();
+    if (doc["speaker"].is<bool>()) config->speaker_enabled = doc["speaker"].as<bool>();
+    if (doc["chime"].is<bool>()) config->hourly_chime = doc["chime"].as<bool>();
+    if (doc["tilt_wake"].is<bool>()) config->tilt_wake_enabled = doc["tilt_wake"].as<bool>();
+    if (doc["aod_s"].is<unsigned int>()) {
+        const unsigned int v = doc["aod_s"].as<unsigned int>();
+        config->aod_timeout_s = static_cast<uint16_t>(v > 600U ? 600U : v);
+    }
+    if (doc["sleep_s"].is<unsigned int>()) {
+        const unsigned int v = doc["sleep_s"].as<unsigned int>();
+        config->sleep_timeout_s = static_cast<uint16_t>(v > 3600U ? 3600U : v);
+    }
+    if (doc["timer_preset"].is<unsigned int>()) {
+        const unsigned int idx = doc["timer_preset"].as<unsigned int>();
+        if (idx < kTimerPresetCount) config->timer_preset_idx = static_cast<uint8_t>(idx);
+    }
+    if (doc["el_s"].is<unsigned int>()) {
+        const unsigned int v = doc["el_s"].as<unsigned int>();
+        config->el_backlight_s = static_cast<uint8_t>(v < 2U ? 2U : (v > 30U ? 30U : v));
+    }
+    return true;
+}
+
+bool format_watch_config_json(const WatchConfig & config, bool mask_password,
+                              char * out, size_t out_size) {
+    if (out == nullptr || out_size < 64) return false;
+    JsonDocument doc;
+    doc["city"] = config.city;
+    doc["lat"] = config.latitude;
+    doc["lon"] = config.longitude;
+    doc["tz"] = config.timezone;
+    doc["ssid"] = config.wifi_ssid;
+    if (mask_password) {
+        doc["wifi_set"] = (config.wifi_password[0] != '\0');
+    } else {
+        doc["pass"] = config.wifi_password;
+    }
+    doc["haptic"] = config.haptic_enabled;
+    doc["speaker"] = config.speaker_enabled;
+    doc["chime"] = config.hourly_chime;
+    doc["tilt_wake"] = config.tilt_wake_enabled;
+    doc["aod_s"] = config.aod_timeout_s;
+    doc["sleep_s"] = config.sleep_timeout_s;
+    doc["timer_preset"] = config.timer_preset_idx;
+    doc["el_s"] = config.el_backlight_s;
+
+    const size_t needed = measureJson(doc) + 1U;
+    if (needed > out_size) return false;
+    serializeJson(doc, out, out_size);
     return true;
 }
 

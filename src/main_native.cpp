@@ -17,13 +17,18 @@ namespace {
 volatile bool s_quit = false;
 volatile bool s_cycle_mode = false;
 volatile bool s_right_btn = false;
-volatile bool s_reset_stw = false;
+volatile bool s_secondary_btn = false;
+volatile bool s_reset_btn = false;
 volatile bool s_toggle_el = false;
+volatile bool s_toggle_aod = false;
 volatile bool s_screenshot = false;
 lv_display_t * s_display = nullptr;
-bool s_sim_stw_running = false;
-uint32_t s_sim_stw_base_ms = 0;
-uint32_t s_sim_stw_start_ms = 0;
+
+watch::ChronoSession s_sim_chrono;
+watch::CountdownTimer s_sim_timer;
+uint32_t s_last_sim_tick_ms = 0;
+uint8_t s_sim_sys_subpage = 0;
+bool s_sim_aod = false;
 
 watch::State demo_state() {
     watch::State state;
@@ -41,11 +46,27 @@ watch::State demo_state() {
     }
 
     // Deterministic Zurich preview state matching hardware telemetry shape.
+    snprintf(state.city, sizeof(state.city), "%s", "ZURICH");
     state.wifi_connected = true;
     state.wifi_rssi = -54;
     state.bluetooth_enabled = true;
     state.battery_valid = true;
     state.battery_percent = 92;
+    state.battery_mv = 4120;
+    state.vbus_mv = 4980;
+    state.imu_available = true;
+    state.step_count = 1240;
+    state.sound_enabled = true;
+    state.haptic_enabled = true;
+    state.hourly_chime = true;
+    state.tilt_wake_enabled = true;
+    state.aod_active = s_sim_aod;
+    state.sys_subpage = s_sim_sys_subpage;
+    state.free_dram_kb = 212;
+    state.free_psram_kb = 8048;
+    state.stack_hwm_words = 1420;
+    state.cpu_mhz = s_sim_aod ? 80 : 240;
+
     state.weather.current_valid = true;
     state.weather.sun_times_valid = true;
     state.weather.humidity_valid = true;
@@ -63,11 +84,20 @@ watch::State demo_state() {
     state.weather.hourly[1] = {true, 1.4f, 63, 70, 22};  // +6H
     state.weather.hourly[2] = {true, -0.6f, 73, 55, 4};  // +12H
 
-    const uint32_t now_ms = SDL_GetTicks();
-    state.stopwatch_running = s_sim_stw_running;
-    state.stopwatch_ms = s_sim_stw_running
-                             ? (s_sim_stw_base_ms + (now_ms - s_sim_stw_start_ms))
-                             : s_sim_stw_base_ms;
+    state.stopwatch_running = s_sim_chrono.running;
+    state.stopwatch_ms = s_sim_chrono.elapsed_ms;
+    state.lap_count = s_sim_chrono.lap_count;
+    state.lap_view = s_sim_chrono.view_lap;
+    for (size_t i = 0; i < watch::kMaxChronoLaps; ++i) {
+        state.laps_ms[i] = s_sim_chrono.laps_ms[i];
+    }
+
+    state.timer_running = s_sim_timer.running;
+    state.timer_finished = s_sim_timer.finished;
+    state.timer_remaining_ms = s_sim_timer.remaining_ms;
+    state.timer_preset_idx = s_sim_timer.preset_idx;
+
+    watch::copy_recent_logs_to_state(&state);
     return state;
 }
 
@@ -81,8 +111,11 @@ watch::State qa_connected_state() {
     state.year = 2026;
     state.month = 11;
     state.day = 29;
+    state.aod_active = false;
     state.stopwatch_running = false;
     state.stopwatch_ms = 0;
+    state.lap_count = 0;
+    state.lap_view = 0;
     return state;
 }
 
@@ -132,11 +165,17 @@ int SDLCALL observe_events(void *, SDL_Event * event) {
             case SDLK_b:
                 s_right_btn = true;
                 break;
+            case SDLK_s:
+                s_secondary_btn = true;
+                break;
             case SDLK_r:
-                s_reset_stw = true;
+                s_reset_btn = true;
                 break;
             case SDLK_l:
                 s_toggle_el = true;
+                break;
+            case SDLK_o:
+                s_toggle_aod = true;
                 break;
             case SDLK_p:
                 s_screenshot = true;
@@ -150,14 +189,18 @@ int SDLCALL observe_events(void *, SDL_Event * event) {
 
 void render_frame(bool force) {
     static uint8_t s_last_second = 255;
-    static uint32_t s_last_stw_cs = 0xFFFFFFFFu;
+    static uint32_t s_last_fast_cs = 0xFFFFFFFFu;
     const watch::State current = demo_state();
-    const uint32_t cur_cs = current.stopwatch_ms / 10U;
-    if (force || current.second != s_last_second ||
-        (watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch &&
-         cur_cs != s_last_stw_cs)) {
+    const bool fast_mode =
+        (watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch && s_sim_chrono.running) ||
+        (watch::ui::current_mode() == watch::ui::FaceMode::Timer && s_sim_timer.running);
+    const uint32_t cur_cs =
+        (watch::ui::current_mode() == watch::ui::FaceMode::Timer)
+            ? (current.timer_remaining_ms / 25U)
+            : (current.stopwatch_ms / 10U);
+    if (force || current.second != s_last_second || (fast_mode && cur_cs != s_last_fast_cs)) {
         s_last_second = current.second;
-        s_last_stw_cs = cur_cs;
+        s_last_fast_cs = cur_cs;
         watch::ui::set_state(current);
     }
     lv_timer_handler();
@@ -340,6 +383,81 @@ bool run_tests() {
           moon0 < 8 && moon_next < 8 && moon0 != moon_next,
           &passed, &failed);
 
+    watch::ChronoSession cs;
+    const bool reject_while_paused = !watch::chrono_record_lap(&cs);
+    cs.running = true;
+    cs.elapsed_ms = 12340;
+    const bool lap1 = watch::chrono_record_lap(&cs);
+    cs.elapsed_ms = 24560;
+    const bool lap2 = watch::chrono_record_lap(&cs);
+    for (int k = 0; k < 6; ++k) {
+        cs.elapsed_ms += 1000;
+        watch::chrono_record_lap(&cs);
+    }
+    const bool rolling_ok = (cs.lap_count == watch::kMaxChronoLaps) &&
+                            (cs.laps_ms[watch::kMaxChronoLaps - 1] == cs.elapsed_ms) &&
+                            (cs.view_lap == watch::kMaxChronoLaps - 1);
+    watch::chrono_cycle_lap(&cs);
+    const uint8_t wrap_to_zero = cs.view_lap;
+    watch::chrono_cycle_lap(&cs);
+    const uint8_t step_to_one = cs.view_lap;
+    watch::chrono_reset(&cs);
+    check("records chrono laps with 5-lap rolling buffer, cycles view, and resets",
+          reject_while_paused && lap1 && lap2 && rolling_ok &&
+          wrap_to_zero == 0 && step_to_one == 1 &&
+          cs.lap_count == 0 && cs.elapsed_ms == 0 && !cs.running,
+          &passed, &failed);
+
+    watch::CountdownTimer tm;
+    watch::timer_init(&tm, 0);  // 60s
+    const uint32_t init_60s = tm.remaining_ms;
+    watch::timer_cycle_preset(&tm);  // 180s
+    const uint32_t cycled_180s = tm.remaining_ms;
+    watch::timer_toggle(&tm);
+    const bool mid_done = watch::timer_tick(&tm, 60000);
+    const bool end_done = watch::timer_tick(&tm, 120000);
+    check("manages timer presets, ticks down cleanly, and fires finished",
+          init_60s == 60000 && cycled_180s == 180000 && !mid_done &&
+          end_done && tm.finished && !tm.running && tm.remaining_ms == 0,
+          &passed, &failed);
+
+    watch::log_clear();
+    for (int i = 1; i <= 28; ++i) {
+        watch::log_push_fmt("evt-%02d", i);
+    }
+    watch::State log_state;
+    watch::copy_recent_logs_to_state(&log_state);
+    check("maintains bounded 24-entry RAM log ring and recent slice",
+          watch::log_count() == watch::kLogRingCapacity &&
+          strcmp(watch::log_newest(0), "evt-28") == 0 &&
+          log_state.log_line_count == 5 &&
+          strcmp(log_state.log_lines[4], "evt-28") == 0,
+          &passed, &failed);
+
+    watch::WatchConfig cfg;
+    snprintf(cfg.wifi_ssid, sizeof(cfg.wifi_ssid), "%s", "KeepNet");
+    snprintf(cfg.wifi_password, sizeof(cfg.wifi_password), "%s", "Secret99");
+    const char cfg_patch[] =
+        "{\"city\":\"geneva\",\"lat\":46.2044,\"lon\":6.1432,"
+        "\"haptic\":false,\"chime\":false,\"aod_s\":15,\"timer_preset\":2,"
+        "\"ssid\":\"NewNet\",\"pass\":\"\"}";
+    const bool patch_blocked = watch::parse_watch_config_json(
+        cfg_patch, sizeof(cfg_patch) - 1, &cfg, false);
+    const bool ssid_kept_on_non_cred = strcmp(cfg.wifi_ssid, "KeepNet") == 0;
+    const bool patch_allowed = watch::parse_watch_config_json(
+        cfg_patch, sizeof(cfg_patch) - 1, &cfg, true);
+    char masked[512];
+    const bool masked_ok = watch::format_watch_config_json(cfg, true, masked, sizeof(masked));
+    check("parses WatchConfig JSON safely and masks password on export",
+          patch_blocked && ssid_kept_on_non_cred && patch_allowed &&
+          strcmp(cfg.city, "GENEVA") == 0 && !cfg.haptic_enabled &&
+          !cfg.hourly_chime && cfg.aod_timeout_s == 15 &&
+          cfg.timer_preset_idx == 2 && strcmp(cfg.wifi_ssid, "NewNet") == 0 &&
+          strcmp(cfg.wifi_password, "Secret99") == 0 &&
+          masked_ok && strstr(masked, "Secret99") == nullptr &&
+          strstr(masked, "\"wifi_set\":true") != nullptr,
+          &passed, &failed);
+
     printf("Feature tests: %u passed, %u failed.\n", passed, failed);
     return failed == 0;
 }
@@ -358,6 +476,9 @@ bool setup_display() {
 }  // namespace
 
 int main(int argc, char ** argv) {
+    watch::timer_init(&s_sim_timer, 3);
+    s_last_sim_tick_ms = SDL_GetTicks();
+
     const char * screenshot_directory = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--qa-tests") == 0) {
@@ -397,36 +518,80 @@ int main(int argc, char ** argv) {
                    static_cast<size_t>(written) < sizeof(path);
         };
 
+        // 01: Connected main Casio Clock face.
+        watch::ui::set_mode(watch::ui::FaceMode::Clock);
+        watch::ui::set_el_backlight(false);
         watch::ui::set_state(qa_connected_state());
         ok = screenshot("01_connected.bmp") && save_bmp(path) && ok;
 
-        watch::ui::cycle_forecast_page();  // +3H storm forecast view.
+        // 02: +3H Forecast storm preview.
+        watch::ui::cycle_forecast_page();
         ok = screenshot("02_forecast_3h.bmp") && save_bmp(path) && ok;
 
         watch::ui::cycle_forecast_page();  // +6H
         watch::ui::cycle_forecast_page();  // +12H
         watch::ui::cycle_forecast_page();  // back to NOW
-        watch::ui::cycle_mode();           // Stopwatch mode
+
+        // 03: Stopwatch with EL Glow + Laps + 100% Battery.
+        watch::ui::set_mode(watch::ui::FaceMode::Stopwatch);
         watch::ui::set_el_backlight(true);
         watch::State stw_state = qa_connected_state();
         stw_state.battery_percent = 100;
         stw_state.stopwatch_running = true;
         stw_state.stopwatch_ms = (1U * 60U + 23U) * 1000U + 450U;
+        stw_state.lap_count = 2;
+        stw_state.lap_view = 0;
+        stw_state.laps_ms[0] = 41120U;
+        stw_state.laps_ms[1] = 83450U;
         watch::ui::set_state(stw_state);
         ok = screenshot("03_stopwatch_el.bmp") && save_bmp(path) && ok;
 
+        // 04: Pomodoro Timer running + USB Charging bolt.
         watch::ui::set_el_backlight(false);
-        watch::ui::cycle_mode();  // System
-        watch::ui::cycle_mode();  // Clock
+        watch::ui::set_mode(watch::ui::FaceMode::Timer);
+        watch::State tmr_state = qa_connected_state();
+        tmr_state.battery_charging = true;
+        tmr_state.battery_percent = 78;
+        tmr_state.timer_preset_idx = 3;  // 25M
+        tmr_state.timer_running = true;
+        tmr_state.timer_remaining_ms = 24U * 60U * 1000U + 18U * 1000U + 500U;
+        watch::ui::set_state(tmr_state);
+        ok = screenshot("04_timer.bmp") && save_bmp(path) && ok;
+
+        // 05: System Diagnostics page 1/3.
+        watch::ui::set_mode(watch::ui::FaceMode::System);
+        watch::State sys_state = qa_connected_state();
+        sys_state.battery_charging = true;
+        sys_state.sys_subpage = 0;
+        watch::ui::set_state(sys_state);
+        ok = screenshot("05_system_diag.bmp") && save_bmp(path) && ok;
+
+        // 06: AMOLED Always-On Display (AOD) dim burn-in-safe clock.
+        watch::ui::set_mode(watch::ui::FaceMode::Clock);
+        watch::State aod_state = qa_connected_state();
+        aod_state.aod_active = true;
+        watch::ui::set_state(aod_state);
+        ok = screenshot("06_aod_dim.bmp") && save_bmp(path) && ok;
+
+        // 07: Clean offline baseline.
+        watch::ui::set_mode(watch::ui::FaceMode::Clock);
         watch::State offline;
         watch::ui::set_state(offline);
-        ok = screenshot("04_offline.bmp") && save_bmp(path) && ok;
+        ok = screenshot("07_offline.bmp") && save_bmp(path) && ok;
         return ok ? 0 : 1;
     }
 
-    printf("CASIO F-91W Zurich watch running. A=Mode, B=Forecast/Start-Pause, R=Reset STW, L/Click=EL Light, P=Shot, Esc=Quit.\n");
+    printf("CASIO F-91W Zurich watch running. A=Mode, B=Action/Start, S=Lap/Preset, R=Reset, L/Click=EL, O=AOD, P=Shot, Esc=Quit.\n");
     render_frame(true);
     while (!s_quit) {
+        const uint32_t now_ms = SDL_GetTicks();
+        const uint32_t dt_ms = now_ms - s_last_sim_tick_ms;
+        s_last_sim_tick_ms = now_ms;
+        if (s_sim_chrono.running) {
+            s_sim_chrono.elapsed_ms += dt_ms;
+        }
+        watch::timer_tick(&s_sim_timer, dt_ms);
+
         bool refresh = false;
         if (s_cycle_mode) {
             s_cycle_mode = false;
@@ -435,29 +600,49 @@ int main(int argc, char ** argv) {
         }
         if (s_right_btn) {
             s_right_btn = false;
-            if (watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch) {
-                const uint32_t now_ms = SDL_GetTicks();
-                if (s_sim_stw_running) {
-                    s_sim_stw_base_ms += (now_ms - s_sim_stw_start_ms);
-                    s_sim_stw_running = false;
-                } else {
-                    s_sim_stw_start_ms = now_ms;
-                    s_sim_stw_running = true;
-                }
+            const auto m = watch::ui::current_mode();
+            if (m == watch::ui::FaceMode::Stopwatch) {
+                s_sim_chrono.running = !s_sim_chrono.running;
+            } else if (m == watch::ui::FaceMode::Timer) {
+                watch::timer_toggle(&s_sim_timer);
+            } else if (m == watch::ui::FaceMode::System) {
+                s_sim_sys_subpage = static_cast<uint8_t>((s_sim_sys_subpage + 1U) % 3U);
             } else {
                 watch::ui::cycle_forecast_page();
             }
             refresh = true;
         }
-        if (s_reset_stw) {
-            s_reset_stw = false;
-            s_sim_stw_running = false;
-            s_sim_stw_base_ms = 0;
+        if (s_secondary_btn) {
+            s_secondary_btn = false;
+            const auto m = watch::ui::current_mode();
+            if (m == watch::ui::FaceMode::Stopwatch) {
+                if (s_sim_chrono.running) {
+                    watch::chrono_record_lap(&s_sim_chrono);
+                } else {
+                    watch::chrono_cycle_lap(&s_sim_chrono);
+                }
+            } else if (m == watch::ui::FaceMode::Timer) {
+                watch::timer_cycle_preset(&s_sim_timer);
+            }
+            refresh = true;
+        }
+        if (s_reset_btn) {
+            s_reset_btn = false;
+            if (watch::ui::current_mode() == watch::ui::FaceMode::Timer) {
+                watch::timer_reset(&s_sim_timer);
+            } else {
+                watch::chrono_reset(&s_sim_chrono);
+            }
             refresh = true;
         }
         if (s_toggle_el) {
             s_toggle_el = false;
             watch::ui::toggle_el_backlight();
+            refresh = true;
+        }
+        if (s_toggle_aod) {
+            s_toggle_aod = false;
+            s_sim_aod = !s_sim_aod;
             refresh = true;
         }
         render_frame(refresh);

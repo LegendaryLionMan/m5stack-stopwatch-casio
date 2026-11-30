@@ -1,0 +1,30 @@
+---
+name: stopwatch-user-qrc
+description: Author owner-friendly printable Quick Reference Cards and all-in-one Web Serial/Wi-Fi HTML hubs for M5Stack StopWatch apps without leaking developer jargon.
+---
+
+# StopWatch Owner QRC & All-in-One HTML Hub
+
+Use this skill whenever creating or updating user-facing manuals, Quick Reference Cards (`quick-reference.html`), or browser companion hubs for an M5Stack StopWatch project.
+
+## 1. Strict Audience Split (Dev vs Wearer)
+
+- **`README.md` (Developer Guide)**: PlatformIO commands, partition tables, GPIO pin maps, native LVGL/SDL QA scripts, JSON/serial protocol docs, module architecture (`src/hw/`, `src/ui/`, `src/watch/`).
+- **`quick-reference.html` (Wearer Hub — Strictly Non-Developer)**:
+  - Zero mentions of `PlatformIO`, `COM ports`, `GPIO`, `ESP-IDF`, `lv_canvas`, `NVS`, `JSON schemas`, or file paths on the printable Quick Reference tab.
+  - Written in plain, scannable language for someone strapping the watch on their wrist.
+
+## 2. All-in-One 3-Tab Hub Structure
+
+1. **Tab 1 — Quick Reference Card (`QRC`, Print-First Default)**:
+   - Interactive / annotated bezel-free `468×468` dial diagram (`<svg viewBox="0 0 640 480">` overlaying `qa_screenshots/01_connected.png` cleanly, with leader lines pointing to Battery + Charging bolt, Chime bell icon, Humidity/Rain/Wall clock, Hero HH:MM:SS, Sunrise/Sunset/Wind/Lap/Preset row, 24-block Progress Bar, Wi-Fi RSSI, Steps/IMU, Moon Phase & Forecast pill).
+   - Clear physical button & gesture cards: Left button (`MODE`), Right button (`Click` / `Double-Click` / `Hold` per Mode), Touch screen (`EL Backlight` / `Dismiss Alarm`), Wrist Tilt-Wake & Shake-Lap.
+   - Clean `@media print` CSS that hides navigation/interactive buttons and lays out the QRC on a crisp single page!
+
+2. **Tab 2 — Live Watch Setup Hub**:
+   - Works over **Web Serial** (`navigator.serial` in Chrome/Edge over USB-C cable) **OR** direct **Watch HTTP URL** (`http://192.168.4.1` or watch Wi-Fi IP via `/api/config`), **plus** a fallback button to download a ready-to-paste `watch_config.h` snippet.
+   - Lets the wearer pick City presets (Zurich, Geneva, London, New York, Tokyo) or custom coordinates + POSIX timezone, Wi-Fi credentials, toggle Speaker/Haptics/Hourly Chime/Tilt-Wake, and set AOD/Sleep/EL/Timer defaults.
+
+3. **Tab 3 — Live Diagnostics & Event Log**:
+   - Shows live watch telemetry pills (Battery %, mV, charging state, step count, Wi-Fi RSSI, free memory, CPU clock, safe mode / core dump alert) and live `LogRing` stream.
+   - Includes one-click hardware test buttons (`Test Beep`, `Test Vibrate`, `Flash EL Light`, `Toggle Portal`, `Record Lap`).

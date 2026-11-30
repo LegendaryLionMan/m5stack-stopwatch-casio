@@ -16,7 +16,10 @@ $expectedNames = @(
     "01_connected.png",
     "02_forecast_3h.png",
     "03_stopwatch_el.png",
-    "04_offline.png"
+    "04_timer.png",
+    "05_system_diag.png",
+    "06_aod_dim.png",
+    "07_offline.png"
 )
 
 function Convert-Screenshots([string]$Directory) {
