@@ -333,39 +333,41 @@
     <div class="controls-grid">
       <section class="card">
         <h3><span class="pill red">Left Button</span> Switch Watch Mode</h3>
-        <p>Short-press with soft click + chime to step through the four modes:</p>
+        <p>Short-press with tactile tick + chirp to cycle across all five modes:</p>
         <ul>
-          <li><strong>MODE (Clock):</strong> Main 24H time, seconds, date, live weather, sun times &amp; steps.</li>
-          <li><strong>CHRONO (Stopwatch):</strong> Live <code>MM:SS.cs</code> timer + up to 5 recorded lap splits.</li>
-          <li><strong>TIMER (Countdown):</strong> Pomodoro / kitchen countdown (<code>1m</code>, <code>3m</code>, <code>5m</code>, <code>25m</code>) with melody &amp; vibration alarm.</li>
-          <li><strong>SYSTEM (3 Pages):</strong> Page 1 Health &amp; Power, Page 2 Recent Watch Log, Page 3 Setup Portal &amp; Alert Toggles.</li>
+          <li><strong>MODE (Clock):</strong> 24H time, seconds, date, live weather, sun times &amp; steps.</li>
+          <li><strong>ALARM:</strong> Daily wake alarm (<code>HH:MM On/OF</code>) + time-until-alarm readout (wakes watch from sleep on battery).</li>
+          <li><strong>CHRONO (Stopwatch):</strong> Live <code>MM:SS.cs</code> timer + 5 rolling lap splits + <code>.00</code> bullseye celebration.</li>
+          <li><strong>TIMER (Countdown):</strong> Pomodoro / kitchen countdown (<code>1m</code>, <code>3m</code>, <code>5m</code>, <code>25m</code>) + melody/vibe alert.</li>
+          <li><strong>SYSTEM (3 Pages):</strong> Page 1 Health &amp; Power, Page 2 Watch Event Log, Page 3 Phone Portal &amp; Alert Toggles.</li>
         </ul>
       </section>
 
       <section class="card">
         <h3><span class="pill blue">Right Button</span> Mode Actions (Click / 2×Click / Hold)</h3>
         <ul>
-          <li><strong>Clock:</strong> Click to step weather forecast (<code>NOW</code> → <code>+3H</code> → <code>+6H</code> → <code>+12H</code>).</li>
-          <li><strong>Chrono:</strong> <strong>Click</strong> Start/Pause · <strong>Double-click</strong> Record Lap (while running) or Browse Laps (paused) · <strong>Hold</strong> Reset to zero.</li>
-          <li><strong>Timer:</strong> <strong>Click</strong> Start/Pause (or Silence Alarm) · <strong>Double-click</strong> Reset · <strong>Hold</strong> Switch preset (<code>1M</code>/<code>3M</code>/<code>5M</code>/<code>25M</code>).</li>
-          <li><strong>System:</strong> <strong>Click</strong> Page 1/2/3 · <strong>Hold on Page 1</strong> Mute/Unmute Sound · <strong>Hold on Page 2</strong> Clear Log · <strong>Hold on Page 3</strong> Turn Wi-Fi Setup Hotspot ON/OFF.</li>
+          <li><strong>Clock:</strong> Click to step weather (<code>NOW</code> → <code>+3H</code> → <code>+6H</code> → <code>+12H</code>) · <strong>Hold</strong> triggers classic Casio <code>CASIo</code> LCD segment test!</li>
+          <li><strong>Alarm:</strong> <strong>Click</strong> Alarm ON/OFF · <strong>Double-click</strong> +1 Hour · <strong>Hold</strong> +5 Min (exact minute can be dialed in Configure tab).</li>
+          <li><strong>Chrono:</strong> <strong>Click</strong> Start/Pause · <strong>Double-click</strong> Record/Browse Lap · <strong>Hold</strong> Reset to zero.</li>
+          <li><strong>Timer:</strong> <strong>Click</strong> Start/Pause (or Silence Alarm) · <strong>Double-click</strong> Reset · <strong>Hold</strong> Switch preset.</li>
+          <li><strong>System:</strong> <strong>Click</strong> Page 1/2/3 · <strong>Hold</strong> Mutes sound (Pg 1), clears logs (Pg 2), or toggles Wi-Fi Setup Hotspot (Pg 3).</li>
         </ul>
       </section>
 
       <section class="card highlight">
-        <h3><span class="pill teal">Touchscreen</span> EL Glow &amp; Alarm Clear</h3>
+        <h3><span class="pill teal">Touchscreen</span> EL Glow &amp; Alarm Silence</h3>
         <ul>
-          <li><strong>Tap anywhere on the dial</strong> to switch on the cyan electroluminescent (<strong>EL</strong>) backlight and boost brightness.</li>
-          <li>When a <strong>Timer alarm</strong> finishes, tapping the screen or pressing either button silences the chime and vibration immediately.</li>
+          <li><strong>Tap anywhere on the dial</strong> to glow the cyan electroluminescent (<strong>EL</strong>) backlight and boost brightness.</li>
+          <li>When a <strong>Daily Alarm or Timer alarm</strong> rings, tapping the dial or pressing either button silences it immediately.</li>
         </ul>
       </section>
 
       <section class="card">
         <h3><span class="pill">Motion &amp; Power</span> Automatic Wrist Features</h3>
         <ul>
-          <li><strong>Wrist Raise (Tilt-Wake):</strong> Raising your wrist wakes the dim Always-On Display and lights the dial automatically.</li>
-          <li><strong>Wrist Flick / Shake:</strong> While running the Stopwatch, a sharp wrist flick records a <strong>Lap Split</strong> hands-free with a double beep + buzz.</li>
-          <li><strong>Battery Saver:</strong> Enters ultra-dim Always-On Clock after 25 s idle, then powers the screen down on battery after 90 s (press Left or Right button to wake).</li>
+          <li><strong>Wrist Raise (Tilt-Wake):</strong> Raising your wrist wakes Always-On Display and briefly lights the dial.</li>
+          <li><strong>Wrist Flick / Shake:</strong> While running Chrono, a brisk wrist flick records a <strong>Lap Split</strong> hands-free.</li>
+          <li><strong>Smart Chime &amp; Sleep:</strong> Night Quiet Hours mute top-of-hour beeps (<code>23:00–06:59</code>); idle enters pure-black AOD (25 s) then battery light sleep (90 s), waking cleanly on buttons or armed alarms.</li>
         </ul>
       </section>
     </div>
@@ -379,6 +381,10 @@
       <figure>
         <img src="qa_screenshots/02_forecast_3h.png" alt="Three-hour hourly forecast state">
         <figcaption><strong>Forecast (+3H/+6H/+12H)</strong>Future temperature pill, rain chance (<code>%RN</code>), and night-aware weather icon.</figcaption>
+      </figure>
+      <figure>
+        <img src="qa_screenshots/08_alarm.png" alt="Daily alarm mode with armed wake time">
+        <figcaption><strong>Daily Alarm (<code>07:30 On</code>)</strong>Shows armed wake time, countdown to alarm (<code>IN</code>), Night Quiet tag (<code>QT ON</code>), and <code>((•))</code> icon.</figcaption>
       </figure>
       <figure>
         <img src="qa_screenshots/03_stopwatch_el.png" alt="Chrono stopwatch mode with EL glow and laps">
@@ -519,12 +525,26 @@
             <option value="3" selected>25 minutes (Pomodoro)</option>
           </select>
         </div>
+        <div class="field">
+          <label for="cfg-alarm-time">Daily Alarm Time (24H)</label>
+          <input id="cfg-alarm-time" type="time" value="07:30">
+        </div>
+        <div class="field">
+          <label>Quick Alarm &amp; Fun</label>
+          <div class="presets">
+            <button class="btn sec" onclick="sendAction('alarm_toggle')">Toggle Alarm</button>
+            <button class="btn sec" onclick="sendAction('seg_test')">CASIo Segment Test</button>
+          </div>
+        </div>
       </div>
 
       <div class="checks">
+        <label class="check-item"><input id="cfg-alarm-en" type="checkbox"> Daily Wake Alarm Armed</label>
         <label class="check-item"><input id="cfg-haptic" type="checkbox" checked> Vibration Motor Pulses</label>
-        <label class="check-item"><input id="cfg-speaker" type="checkbox" checked> Speaker Key Chirp &amp; Timer Alarm</label>
+        <label class="check-item"><input id="cfg-speaker" type="checkbox" checked> Speaker Key Chirp &amp; Alarm</label>
         <label class="check-item"><input id="cfg-chime" type="checkbox" checked> Top-of-Hour Double Chime</label>
+        <label class="check-item"><input id="cfg-quiet" type="checkbox" checked> Night Quiet Hours (23:00–07:00)</label>
+        <label class="check-item"><input id="cfg-retro" type="checkbox" checked> 8-Bit Chiptune Alarm Melody</label>
         <label class="check-item"><input id="cfg-tilt" type="checkbox" checked> Wrist Raise Tilt-to-Wake</label>
       </div>
 
@@ -550,6 +570,8 @@
         <button class="btn sec" onclick="sendAction('el')">Toggle EL Light</button>
         <button class="btn sec" onclick="sendAction('mode')">Switch Mode</button>
         <button class="btn sec" onclick="sendAction('lap')">Record Chrono Lap</button>
+        <button class="btn sec" onclick="sendAction('seg_test')">CASIo LCD Test</button>
+        <button class="btn sec" onclick="sendAction('alarm_toggle')">Alarm On/Off</button>
         <button class="btn sec" onclick="sendAction('portal_on')">Portal ON</button>
         <button class="btn sec" onclick="sendAction('portal_off')">Portal OFF</button>
         <button id="btn-erase-core" class="btn danger" style="display:none" onclick="sendAction('erase_coredump')">Erase Crash Dump</button>
@@ -717,13 +739,20 @@
       $('cfg-sleep').value = cf.sleep_s ?? 90;
       $('cfg-el').value = cf.el_s ?? 5;
       $('cfg-preset').value = String(cf.timer_preset ?? 3);
+      const ah = String(cf.alarm_h ?? 7).padStart(2, '0');
+      const am = String(cf.alarm_m ?? 30).padStart(2, '0');
+      $('cfg-alarm-time').value = `${ah}:${am}`;
+      $('cfg-alarm-en').checked = !!cf.alarm_en;
       $('cfg-haptic').checked = !!cf.haptic;
       $('cfg-speaker').checked = !!cf.speaker;
       $('cfg-chime').checked = !!cf.chime;
+      $('cfg-quiet').checked = cf.quiet_h !== false;
+      $('cfg-retro').checked = cf.retro !== false;
       $('cfg-tilt').checked = !!cf.tilt_wake;
     }
 
     function collectConfigForm() {
+      const [ahStr, amStr] = ($('cfg-alarm-time').value || '07:30').split(':');
       const cfg = {
         city: ($('cfg-city').value || 'ZURICH').toUpperCase().trim().slice(0, 11),
         tz: $('cfg-tz').value.trim() || 'CET-1CEST,M3.5.0,M10.5.0/3',
@@ -734,9 +763,14 @@
         sleep_s: parseInt($('cfg-sleep').value || '90', 10),
         el_s: parseInt($('cfg-el').value || '5', 10),
         timer_preset: parseInt($('cfg-preset').value || '3', 10),
+        alarm_en: $('cfg-alarm-en').checked,
+        alarm_h: parseInt(ahStr || '7', 10),
+        alarm_m: parseInt(amStr || '30', 10),
         haptic: $('cfg-haptic').checked,
         speaker: $('cfg-speaker').checked,
         chime: $('cfg-chime').checked,
+        quiet_h: $('cfg-quiet').checked,
+        retro: $('cfg-retro').checked,
         tilt_wake: $('cfg-tilt').checked
       };
       if ($('cfg-pass').value) cfg.pass = $('cfg-pass').value;

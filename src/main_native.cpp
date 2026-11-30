@@ -26,6 +26,7 @@ lv_display_t * s_display = nullptr;
 
 watch::ChronoSession s_sim_chrono;
 watch::CountdownTimer s_sim_timer;
+watch::WatchConfig s_sim_cfg;
 uint32_t s_last_sim_tick_ms = 0;
 uint8_t s_sim_sys_subpage = 0;
 bool s_sim_aod = false;
@@ -96,6 +97,12 @@ watch::State demo_state() {
     state.timer_finished = s_sim_timer.finished;
     state.timer_remaining_ms = s_sim_timer.remaining_ms;
     state.timer_preset_idx = s_sim_timer.preset_idx;
+
+    state.alarm_enabled = s_sim_cfg.alarm_enabled;
+    state.alarm_hour = s_sim_cfg.alarm_hour;
+    state.alarm_minute = s_sim_cfg.alarm_minute;
+    state.quiet_hours = s_sim_cfg.quiet_hours;
+    state.retro_melody = s_sim_cfg.retro_melody;
 
     watch::copy_recent_logs_to_state(&state);
     return state;
@@ -458,6 +465,36 @@ bool run_tests() {
           strstr(masked, "\"wifi_set\":true") != nullptr,
           &passed, &failed);
 
+    watch::WatchConfig alm_cfg;
+    alm_cfg.alarm_enabled = true;
+    alm_cfg.alarm_hour = 7;
+    alm_cfg.alarm_minute = 30;
+    alm_cfg.quiet_hours = true;
+    alm_cfg.speaker_enabled = true;
+    alm_cfg.hourly_chime = true;
+    watch::State alm_state;
+    alm_state.time_valid = true;
+    alm_state.hour = 23;
+    alm_state.minute = 45;
+    alm_state.second = 0;
+    const uint16_t mins_overnight =
+        watch::alarm_minutes_until(23, 45, 7, 30);  // 7h 45m = 465
+    const bool chime_quiet_blocked = !watch::should_chime_at_hour(2, alm_cfg);
+    const bool chime_day_allowed = watch::should_chime_at_hour(14, alm_cfg);
+    alm_state.hour = 7;
+    alm_state.minute = 30;
+    const bool alm_fires = watch::alarm_matches(alm_state, alm_cfg);
+    watch::alarm_cycle_hour(&alm_cfg);
+    watch::alarm_cycle_minute_step(&alm_cfg, 5);
+    const bool bullseye_ok = watch::chrono_is_bullseye(10000U) &&
+                             !watch::chrono_is_bullseye(10050U) &&
+                             !watch::chrono_is_bullseye(0U);
+    check("computes daily alarm offset, quiet hours, adjustments, and chrono bullseye",
+          mins_overnight == 465 && chime_quiet_blocked && chime_day_allowed &&
+          alm_fires && alm_cfg.alarm_hour == 8 && alm_cfg.alarm_minute == 35 &&
+          bullseye_ok,
+          &passed, &failed);
+
     printf("Feature tests: %u passed, %u failed.\n", passed, failed);
     return failed == 0;
 }
@@ -578,10 +615,20 @@ int main(int argc, char ** argv) {
         watch::State offline;
         watch::ui::set_state(offline);
         ok = screenshot("07_offline.bmp") && save_bmp(path) && ok;
+
+        // 08: Daily Alarm mode + armed morning alarm.
+        watch::ui::set_mode(watch::ui::FaceMode::Alarm);
+        watch::State alm_shot = qa_connected_state();
+        alm_shot.alarm_enabled = true;
+        alm_shot.alarm_hour = 7;
+        alm_shot.alarm_minute = 30;
+        alm_shot.quiet_hours = true;
+        watch::ui::set_state(alm_shot);
+        ok = screenshot("08_alarm.bmp") && save_bmp(path) && ok;
         return ok ? 0 : 1;
     }
 
-    printf("CASIO F-91W Zurich watch running. A=Mode, B=Action/Start, S=Lap/Preset, R=Reset, L/Click=EL, O=AOD, P=Shot, Esc=Quit.\n");
+    printf("CASIO F-91W Zurich watch running. A=Mode, B=Action/Start, S=Lap/Preset/Min, R=Reset/Hr, L/Click=EL, O=AOD, P=Shot, Esc=Quit.\n");
     render_frame(true);
     while (!s_quit) {
         const uint32_t now_ms = SDL_GetTicks();
@@ -601,7 +648,9 @@ int main(int argc, char ** argv) {
         if (s_right_btn) {
             s_right_btn = false;
             const auto m = watch::ui::current_mode();
-            if (m == watch::ui::FaceMode::Stopwatch) {
+            if (m == watch::ui::FaceMode::Alarm) {
+                s_sim_cfg.alarm_enabled = !s_sim_cfg.alarm_enabled;
+            } else if (m == watch::ui::FaceMode::Stopwatch) {
                 s_sim_chrono.running = !s_sim_chrono.running;
             } else if (m == watch::ui::FaceMode::Timer) {
                 watch::timer_toggle(&s_sim_timer);
@@ -615,7 +664,9 @@ int main(int argc, char ** argv) {
         if (s_secondary_btn) {
             s_secondary_btn = false;
             const auto m = watch::ui::current_mode();
-            if (m == watch::ui::FaceMode::Stopwatch) {
+            if (m == watch::ui::FaceMode::Alarm) {
+                watch::alarm_cycle_minute_step(&s_sim_cfg, 5);
+            } else if (m == watch::ui::FaceMode::Stopwatch) {
                 if (s_sim_chrono.running) {
                     watch::chrono_record_lap(&s_sim_chrono);
                 } else {
@@ -628,7 +679,10 @@ int main(int argc, char ** argv) {
         }
         if (s_reset_btn) {
             s_reset_btn = false;
-            if (watch::ui::current_mode() == watch::ui::FaceMode::Timer) {
+            const auto m = watch::ui::current_mode();
+            if (m == watch::ui::FaceMode::Alarm) {
+                watch::alarm_cycle_hour(&s_sim_cfg);
+            } else if (m == watch::ui::FaceMode::Timer) {
                 watch::timer_reset(&s_sim_timer);
             } else {
                 watch::chrono_reset(&s_sim_chrono);

@@ -32,7 +32,8 @@ void trigger_tone(uint16_t freq_hz, uint16_t duration_ms);
 void play_key_chirp();
 void play_lap_feedback();
 void play_hourly_chime();
-void play_alarm_burst();
+void play_alarm_burst(bool retro_melody = true);
+void play_retro_fanfare();
 void stop_all_feedback();
 
 bool imu_available();

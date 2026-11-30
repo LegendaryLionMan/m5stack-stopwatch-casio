@@ -11,9 +11,10 @@ namespace ui {
 
 enum class FaceMode : uint8_t {
     Clock = 0,
-    Stopwatch = 1,
-    Timer = 2,
-    System = 3,
+    Alarm = 1,
+    Stopwatch = 2,
+    Timer = 3,
+    System = 4,
 };
 
 void create(lv_obj_t * parent);

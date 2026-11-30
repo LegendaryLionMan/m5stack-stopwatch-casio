@@ -1,12 +1,26 @@
 #pragma once
 
-// Keep personal network and location details local to watch_config.h.
+// Copy this file to include/watch_config.h (gitignored) before building.
+// Future projects forked from this template can customize app identity below.
+#ifndef WATCH_APP_NAME
+#define WATCH_APP_NAME "CASIO F-91W S3"
+#endif
+
+#ifndef WATCH_AP_PREFIX
+#define WATCH_AP_PREFIX "CASIO-SW"
+#endif
+
+#ifndef WATCH_DEFAULT_CITY
+#define WATCH_DEFAULT_CITY "ZURICH"
+#endif
+
+// Personal network & location fallbacks (NVS overrides these once configured in Web/USB Hub).
 #define WATCH_WIFI_SSID ""
 #define WATCH_WIFI_PASSWORD ""
 
-// Set these to valid coordinates to enable Open-Meteo weather and sun times.
+// Set valid coordinates to enable Open-Meteo weather & sun times (999.0 = unconfigured placeholder).
 #define WATCH_LATITUDE 999.0
 #define WATCH_LONGITUDE 999.0
 
-// POSIX TZ string. This default observes Central European daylight saving time.
+// POSIX TZ string (Central European daylight saving time shown here).
 #define WATCH_TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"

@@ -5,19 +5,21 @@ It uses a dual-target PlatformIO / LVGL 9 setup that keeps the watch data model
 and UI independent of device APIs so all core logic and visual checks run
 deterministically on desktop before flashing hardware.
 
-The face renders a full-screen pure-black dial with an electric cobalt-blue chamfered octagonal Casio F-91W canopy, warm reflective LCD (`#CDD3CB`) with Casio electroluminescent (`EL`) cyan backlight glow (`#4CE0EC`), beveled hexagonal seven-segment `HH:MM` with hollow ghost `8` outlines and inline smaller `SS` digits (`24H` badge), 14-segment weekday/date strip, 3-cell battery gauge with charging lightning bolt, hourly chime bell indicator, relative humidity, Wi-Fi RSSI and BLE + BMI270 step-counter wings, sunrise/sunset/wind telemetry, a 24-segment hour bar, and a bottom lunar phase + Celsius (`°C`) temperature pill + multi-color WMO weather icon. In addition to Clock and Stopwatch (`Chrono` with up to 5 lap splits and wrist-shake split), it includes a Pomodoro Countdown Timer (`1m`, `3m`, `5m`, `25m`) with speaker + haptic alarm, a 3-subpage System screen (Diagnostics, 24-line RAM LogRing viewer, SoftAP/Web Portal info), and an ultra-low-OPR AMOLED Always-On Display (`AOD`) + battery light-sleep mode.
+The face renders a full-screen pure-black dial with an electric cobalt-blue chamfered octagonal Casio F-91W canopy, warm reflective LCD (`#CDD3CB`) with Casio electroluminescent (`EL`) cyan backlight glow (`#4CE0EC`), beveled hexagonal seven-segment `HH:MM` with hollow ghost `8` outlines and inline smaller `SS` digits (`24H` badge), 14-segment weekday/date strip, 3-cell battery gauge with charging lightning bolt, hourly chime bell indicator, relative humidity, Wi-Fi RSSI and BLE + BMI270 step-counter wings, sunrise/sunset/wind telemetry, a 24-segment hour bar, and a bottom lunar phase + Celsius (`°C`) temperature pill + multi-color WMO weather icon. In addition to Clock and Stopwatch (`Chrono` with 5 rolling lap splits, wrist-shake split, and a `.00` bullseye celebration fanfare), the watch includes a Daily Wake Alarm (`ALARM` mode with battery-sleep RTC wakeup), Pomodoro Countdown Timer (`1m`, `3m`, `5m`, `25m`) with optional 8-bit chiptune melody, Night Quiet Hours (`23:00–06:59`), a hold-right-button Casio `"CASIo"` LCD segment-test Easter egg, a 3-subpage System view (Diagnostics, 24-line RAM `LogRing`, SoftAP/Web Portal info), and an ultra-low-OPR AMOLED Always-On Display (`AOD`) + USB-safe light-sleep mode.
 
-See [quick-reference.html](quick-reference.html) for the dedicated all-in-one owner hub (printable **Quick Reference Card**, **Web Serial / Wi-Fi Watch Configurator**, and **Live Telemetry & Logs Console**). Developer build, architecture, provisioning APIs, and flashing workflows live below.
+See [AGENTS.md](AGENTS.md) when cloning this repository as an **AI-ready template** for new M5Stack StopWatch apps, and [quick-reference.html](quick-reference.html) for the dedicated all-in-one wearer hub (printable **Quick Reference Card**, **Web Serial / Wi-Fi Watch Configurator**, and **Live Telemetry & Logs Console**). Developer build, architecture, provisioning APIs, and flashing workflows live below.
 
 ## Project structure
 
+- `AGENTS.md`: top-level template guide for coding AI agents (hardware invariants, reusable vs app layers, mandatory verification loop).
 - `src/app/watch_app.h`: clean reusable `WatchApp` lifecycle interface (`on_start`, `on_tick`, `on_button`, `on_touch`, `on_shake`, `on_sleep`, `on_wake`, `on_exit`) for future swipe carousels and launchers.
-- `src/watch/watch_state.h`, `src/watch/watch_state.cpp`: date/time validation, lunar phase math, WMO weather code labels, Open-Meteo JSON parser (`current`, `hourly`, `daily`), `ChronoSession` lap manager, `CountdownTimer`, 24-entry RAM `LogRing`, and `WatchConfig` JSON serializer/validator with password masking.
-- `src/ui/watch_face.h`, `src/ui/watch_face.cpp`: LVGL 9 PSRAM-backed `468×468` Casio F-91W hybrid chrome, beveled ghosted 7/14-segment LCD canvas, wings, lunar/weather bay, Chrono + Laps, Timer, System subpages, AMOLED dim AOD screen, and EL glow.
+- `src/watch/watch_state.h`, `src/watch/watch_state.cpp`: date/time validation, lunar phase math, WMO weather code labels, Open-Meteo JSON parser (`current`, `hourly`, `daily`), `ChronoSession` lap/bullseye helpers, `CountdownTimer`, Daily Alarm & Quiet-Hours math, 24-entry RAM `LogRing`, and `WatchConfig` JSON serializer/validator with password masking.
+- `src/ui/watch_face.h`, `src/ui/watch_face.cpp`: LVGL 9 PSRAM-backed `468×468` Casio F-91W hybrid chrome with dirty-cached wings/lunar bay, beveled ghosted 7/14-segment LCD canvas, Daily Alarm, Chrono + Laps, Timer, System subpages, AMOLED dim AOD screen, `"CASIo"` segment test, and EL glow.
 - `src/hw/device_display.h`, `src/hw/device_display.cpp`: StopWatch internal I2C (`SDA 47` / `SCL 48`), `M5IOE1` panel power pins (`gpio4`, `gpio5`, `gpio8`), `M5Unified`, PSRAM/internal LVGL draw buffers, flush, and touch input.
-- `src/hw/device_feedback.h`, `src/hw/device_feedback.cpp`: non-blocking `M5IOE1` vibration haptics, `ES8311` + `AW8737A` speaker tone sequencer (`3650–4400 Hz`), and `BMI270` 22 Hz wrist-raise tilt detector, double-impulse shake detector, and cadence-filtered step counter.
-- `src/hw/device_storage.h`, `src/hw/device_storage.cpp`: NVS `Preferences` runtime persistence (`casio_cfg`) layered over `watch_config.h` defaults, 3-strike boot-loop Safe Mode guard (`casio_boot`), and `esp_core_dump` flash summary inspection/erasure.
-- `src/hw/device_portal.h`, `src/hw/device_portal.cpp`: always-on `115200 baud` USB JSON line protocol (`@JSON:{...}` replies) plus on-demand SoftAP captive portal (`CASIO-SW-XXXX` / `192.168.4.1`) and CORS REST API (`/api/status`, `/api/config`, `/api/logs`, `/api/scan`, `/api/action`).
+- `src/hw/device_feedback.h`, `src/hw/device_feedback.cpp`: non-blocking `M5IOE1` vibration haptics, `ES8311` + `AW8737A` speaker tone sequencer (classic piezo + 8-bit chiptune fanfares), and `BMI270` 22 Hz wrist-raise tilt detector, double-impulse shake detector, and cadence-filtered step counter.
+- `src/hw/device_power.h`, `src/hw/device_power.cpp`: `M5PM1` battery/VBUS voltage & charging telemetry, adaptive `80/240 MHz` CPU clock control, and USB-safe `esp_light_sleep_start()` waking on `GPIO 1/2` buttons or armed Alarm RTC timer.
+- `src/hw/device_storage.h`, `src/hw/device_storage.cpp`: NVS `Preferences` runtime persistence (`casio_cfg`) layered cleanly over `watch_config.h` defaults (`WATCH_DEFAULT_CITY`), 3-strike boot-loop Safe Mode guard (`casio_boot`), and `esp_core_dump` flash summary inspection/erasure.
+- `src/hw/device_portal.h`, `src/hw/device_portal.cpp`: always-on `115200 baud` USB JSON line protocol (`@JSON:{...}` replies) plus on-demand SoftAP captive portal (`WATCH_AP_PREFIX` / `192.168.4.1`) and CORS REST API (`/api/status`, `/api/config`, `/api/logs`, `/api/scan`, `/api/action`).
 - `src/main_esp32.cpp`: ESP32-S3 firmware loop combining BLE, Wi-Fi/NTP, Open-Meteo weather, `M5PM1` telemetry (`getBatteryVoltage`, `getVBUSVoltage`, `isCharging`), adaptive `80/240 MHz` CPU scaling, CO5300 AOD, and USB-safe battery `esp_light_sleep_start()` waking on `GPIO 1`/`2`.
 - `src/main_native.cpp`: SDL2 simulator (`--qa-tests`, `--qa-shots`, live GUI).
 - `include/watch_config.h.example`, `include/open_meteo_root_ca.h`, `include/esp32/lv_conf.h`, `include/native/lv_conf.h`: configuration and CA cert.
@@ -52,10 +54,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
 
 In the interactive simulator:
 
-- **A** (Left button): cycle mode (`CLOCK` → `CHRONO` → `TIMER` → `SYSTEM`).
-- **B** (Right button): context action (Forecast / Chrono Start-Pause / Timer Start-Pause / System Subpage `1/3 -> 2/3 -> 3/3`).
-- **S**: record/cycle Chrono Lap Split (Chrono) or cycle Timer Preset (Timer).
-- **R**: reset Stopwatch or Timer.
+- **A** (Left button): cycle mode (`CLOCK` → `ALARM` → `CHRONO` → `TIMER` → `SYSTEM`).
+- **B** (Right button): context action (Forecast / Alarm ON-OFF / Chrono Start-Pause / Timer Start-Pause / System Subpage `1/3 -> 2/3 -> 3/3`).
+- **S**: cycle Alarm minutes +5m (Alarm), record/cycle Chrono Lap Split (Chrono), or cycle Timer Preset (Timer).
+- **R**: cycle Alarm hour +1h (Alarm) or reset Stopwatch / Timer.
 - **Click / Touch** (or **L**): toggle Casio EL cyan backlight.
 - **O**: toggle simulated AMOLED Always-On Display (AOD) preview.
 - **P**: capture `watch_face.bmp` in the working directory.

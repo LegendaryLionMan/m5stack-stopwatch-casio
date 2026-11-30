@@ -109,6 +109,13 @@ bool s_el_on = false;
 bool s_has_state = false;
 State s_last_state;
 
+bool s_wings_cached = false;
+bool s_cached_wing_wifi = false;
+bool s_cached_wing_bt = false;
+
+bool s_wx_bay_cached = false;
+uint32_t s_cached_wx_sig = 0;
+
 uint16_t * alloc_rgb565_buffer(int32_t width, int32_t height) {
     const size_t bytes =
         static_cast<size_t>(width) * static_cast<size_t>(height) * sizeof(uint16_t);
@@ -615,6 +622,15 @@ uint8_t seven_seg_mask_for_char(char ch) {
         case '7': return 0x07;
         case '8': return 0x7F;
         case '9': return 0x6F;
+        case 'A': return 0x77;
+        case 'C': return 0x39;
+        case 'F': return 0x71;
+        case 'I': return 0x06;
+        case 'L': return 0x38;
+        case 'O': return 0x3F;
+        case 'S': return 0x6D;
+        case 'n': return 0x54;
+        case 'o': return 0x5C;
         case '-': return 0x40;
         case ' ': return 0x00;
         default: return 0x00;
@@ -716,6 +732,17 @@ void draw_lcd_bell_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
     fill_rect_aa(buf, w, h, x + 1.2f, y + 4.2f, 6.6f, 4.2f, ink);
     fill_rect_aa(buf, w, h, x + 0.2f, y + 7.8f, 8.6f, 1.6f, ink);
     fill_circle(buf, w, h, x + 4.5f, y + 10.6f, 1.3f, ink);
+}
+
+void draw_lcd_alarm_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                         Rgb ink) {
+    // Classic Casio (((•))) alarm wavebars glyph.
+    for (int bar = 0; bar < 4; ++bar) {
+        const float bx = x + static_cast<float>(bar) * 3.0f;
+        const float top = y + 3.8f - static_cast<float>(bar) * 1.1f;
+        const float bot = y + 6.8f + static_cast<float>(bar) * 1.1f;
+        draw_capsule_line(buf, w, h, bx, top, bx, bot, 1.4f, ink);
+    }
 }
 
 void draw_mini_2digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
@@ -899,7 +926,8 @@ void draw_lcd_canvas(const State & state) {
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 33.0f, 27.0f, 13.0f, 22.0f, 2.5f,
                     seven_seg_mask_for_char(bat_chars[2]), false, ink, ghost, 0.65f);
 
-    if (s_mode == FaceMode::Stopwatch || s_mode == FaceMode::Timer) {
+    if (s_mode == FaceMode::Stopwatch || s_mode == FaceMode::Timer ||
+        s_mode == FaceMode::Alarm) {
         draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 66.0f, 17.0f,
                        state.time_valid,
                        static_cast<uint16_t>(state.hour) * 60U + state.minute,
@@ -962,16 +990,35 @@ void draw_lcd_canvas(const State & state) {
         return;
     }
 
-    // Bell indicator inside top-right under weekday/badge when chime & sound active.
+    // Bell & Alarm status glyphs inside top-right pocket under weekday/badge.
     if (state.hourly_chime && state.sound_enabled && s_mode != FaceMode::System) {
-        draw_lcd_bell_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 236.0f, 77.0f, ink);
+        draw_lcd_bell_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 235.0f, 77.0f, ink);
+    }
+    if (state.alarm_enabled && s_mode != FaceMode::System) {
+        draw_lcd_alarm_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 249.0f, 78.0f, ink);
     }
 
-    // 2. Main Hero Beveled Display: HH:MM + SS (Clock), MM:SS + cs (Stopwatch/Timer).
+    // 2. Main Hero Beveled Display: CASIo segment test, Alarm, Stopwatch, Timer, or Clock.
     char big_chars[4] = {'-', '-', '-', '-'};
     char sec_chars[2] = {'-', '-'};
     bool colon_lit = true;
-    if (s_mode == FaceMode::Stopwatch) {
+    if (state.segment_test_active) {
+        big_chars[0] = 'C';
+        big_chars[1] = 'A';
+        big_chars[2] = 'S';
+        big_chars[3] = 'I';
+        sec_chars[0] = 'o';
+        sec_chars[1] = ' ';
+        colon_lit = true;
+    } else if (s_mode == FaceMode::Alarm) {
+        big_chars[0] = static_cast<char>('0' + ((state.alarm_hour / 10U) % 10U));
+        big_chars[1] = static_cast<char>('0' + (state.alarm_hour % 10U));
+        big_chars[2] = static_cast<char>('0' + ((state.alarm_minute / 10U) % 10U));
+        big_chars[3] = static_cast<char>('0' + (state.alarm_minute % 10U));
+        sec_chars[0] = 'O';
+        sec_chars[1] = state.alarm_enabled ? 'n' : 'F';
+        colon_lit = !state.alarm_ringing || ((state.second % 2U) == 0U);
+    } else if (s_mode == FaceMode::Stopwatch) {
         const uint32_t total_cs = state.stopwatch_ms / 10U;
         const uint32_t total_sec = total_cs / 100U;
         const uint32_t mins = (total_sec / 60U) % 100U;
@@ -1036,8 +1083,7 @@ void draw_lcd_canvas(const State & state) {
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
                     seven_seg_mask_for_char(sec_chars[1]), true, ink, ghost, 0.9f);
 
-    // 3. Row 3 — Lower 3-column authentic telemetry (Clock: Sunrise/Sunset/Wind,
-    //            Chrono w/ Laps: Lap MM:SS / .cs / Wind, Timer: End Time / Preset / Wind).
+    // 3. Row 3 — Lower 3-column authentic telemetry.
     const float row3_y = 156.0f;
     if (s_mode == FaceMode::Stopwatch && state.lap_count > 0U) {
         const uint8_t view =
@@ -1065,6 +1111,16 @@ void draw_lcd_canvas(const State & state) {
                        end_valid, end_min, ink, ghost);
         draw_mini_2digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 130.0f, row3_y,
                          true, static_cast<uint8_t>(preset_min), ink, ghost);
+    } else if (s_mode == FaceMode::Alarm) {
+        const uint16_t mins_left =
+            state.time_valid
+                ? alarm_minutes_until(state.hour, state.minute,
+                                      state.alarm_hour, state.alarm_minute)
+                : 0U;
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
+                       state.time_valid && state.alarm_enabled, mins_left, ink, ghost);
+        draw_mini_2digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 130.0f, row3_y,
+                         true, state.quiet_hours ? 23U : 0U, ink, ghost);
     } else {
         draw_lcd_sunrise_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, row3_y + 2.0f, ink);
         draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
@@ -1093,10 +1149,16 @@ void draw_lcd_canvas(const State & state) {
     draw_lcd_wind_or_rain_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 275.0f, row3_y + 2.0f,
                                col3_rain, ink);
 
-    // 4. Row 4 — 24-Block Segmented Day/Chrono/Timer Progress Bar.
+    // 4. Row 4 — 24-Block Segmented Day/Chrono/Timer/Alarm Progress Bar.
     uint8_t active_blocks = 0;
     bool bar_active = false;
-    if (s_mode == FaceMode::Stopwatch) {
+    if (state.segment_test_active) {
+        bar_active = true;
+        active_blocks = 23U;
+    } else if (s_mode == FaceMode::Alarm) {
+        bar_active = state.alarm_enabled;
+        active_blocks = static_cast<uint8_t>(state.alarm_hour % 24U);
+    } else if (s_mode == FaceMode::Stopwatch) {
         bar_active = (state.stopwatch_ms > 0U);
         active_blocks = static_cast<uint8_t>(((state.stopwatch_ms / 2500U) % 24U));
     } else if (s_mode == FaceMode::Timer) {
@@ -1384,16 +1446,41 @@ void refresh_ui() {
     lv_obj_set_hidden(s_el_ring, !s_el_on);
     lv_obj_set_hidden(s_lcd_el_label, false);
 
-    // 2. Redraw dynamic canvases.
+    // 2. Redraw LCD every tick; skip expensive wing & 3D moon raymarch redraws
+    // unless their underlying visual state actually changed.
     draw_lcd_canvas(st);
     lv_obj_invalidate(s_lcd_canvas);
 
-    draw_wings(st);
-    lv_obj_invalidate(s_left_wing_canvas);
-    lv_obj_invalidate(s_right_wing_canvas);
+    if (!s_wings_cached || s_cached_wing_wifi != st.wifi_connected ||
+        s_cached_wing_bt != st.bluetooth_enabled) {
+        s_wings_cached = true;
+        s_cached_wing_wifi = st.wifi_connected;
+        s_cached_wing_bt = st.bluetooth_enabled;
+        draw_wings(st);
+        lv_obj_invalidate(s_left_wing_canvas);
+        lv_obj_invalidate(s_right_wing_canvas);
+    }
 
-    draw_weather_bay(st);
-    lv_obj_invalidate(s_weather_canvas);
+    uint32_t wx_sig = static_cast<uint32_t>(s_forecast_page) ^
+                      (static_cast<uint32_t>(st.weather.current_valid) << 3) ^
+                      (static_cast<uint32_t>(st.weather.weather_code) << 4) ^
+                      (static_cast<uint32_t>(st.weather.sun_times_valid) << 12) ^
+                      (static_cast<uint32_t>(st.day) << 13) ^
+                      (static_cast<uint32_t>(st.month) << 18) ^
+                      (static_cast<uint32_t>(st.hour) << 22) ^
+                      (static_cast<uint32_t>(st.weather.sunrise_minute & 0x3F) << 27);
+    if (s_forecast_page >= 1 && s_forecast_page <= 3) {
+        const auto & fc = st.weather.hourly[s_forecast_page - 1];
+        wx_sig ^= (static_cast<uint32_t>(fc.valid) << 2) ^
+                  (static_cast<uint32_t>(fc.weather_code) << 16) ^
+                  (static_cast<uint32_t>(fc.hour) << 24);
+    }
+    if (!s_wx_bay_cached || wx_sig != s_cached_wx_sig) {
+        s_wx_bay_cached = true;
+        s_cached_wx_sig = wx_sig;
+        draw_weather_bay(st);
+        lv_obj_invalidate(s_weather_canvas);
+    }
 
     // 3. Dynamic city label, wing readouts & surrounding mode cues.
     lv_label_set_text(s_brand_right_label, st.city[0] != '\0' ? st.city : "ZURICH");
@@ -1428,6 +1515,11 @@ void refresh_ui() {
         lv_label_set_text(s_mode_top_label, st.safe_mode ? "SAFE" : "MODE");
         lv_label_set_text(s_bottom_left_label, "LIGHT");
         lv_label_set_text(s_bottom_right_label, "FORECAST");
+    } else if (s_mode == FaceMode::Alarm) {
+        lv_label_set_text(s_mode_top_label, "ALARM");
+        lv_label_set_text(s_bottom_left_label, "LIGHT");
+        lv_label_set_text(s_bottom_right_label,
+                          st.alarm_ringing ? "STOP" : (st.alarm_enabled ? "ARMED" : "OFF"));
     } else if (s_mode == FaceMode::Stopwatch) {
         lv_label_set_text(s_mode_top_label, "CHRONO");
         lv_label_set_text(s_bottom_left_label, "LIGHT");
@@ -1445,7 +1537,7 @@ void refresh_ui() {
         lv_label_set_text(s_bottom_right_label, kSysBtn[st.sys_subpage % 3U]);
     }
 
-    // 4. LCD micro-annotations (switched cleanly for Clock / Stopwatch / Timer / System + EL color).
+    // 4. LCD micro-annotations (switched cleanly for all modes + EL color).
     const lv_color_t lcd_ink = lv_color_hex(s_el_on ? 0x061A22 : 0x181E24);
     lv_obj_set_style_text_color(s_lcd_badge_label, lcd_ink, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_lcd_el_label, lcd_ink, LV_PART_MAIN);
@@ -1454,8 +1546,11 @@ void refresh_ui() {
     lv_obj_set_style_text_color(s_lcd_col2_tag, lcd_ink, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_lcd_col3_tag, lcd_ink, LV_PART_MAIN);
 
-    if (s_mode == FaceMode::Timer && st.timer_finished) {
-        lv_label_set_text(s_lcd_el_label, "ALARM!");
+    if (st.segment_test_active) {
+        lv_label_set_text(s_lcd_el_label, "TEST");
+    } else if ((s_mode == FaceMode::Timer && st.timer_finished) ||
+               (s_mode == FaceMode::Alarm && st.alarm_ringing)) {
+        lv_label_set_text(s_lcd_el_label, "RING!");
     } else if (s_mode == FaceMode::Stopwatch && !s_el_on && st.lap_count > 0U) {
         char lap_badge[12];
         snprintf(lap_badge, sizeof(lap_badge), "L%u/%u",
@@ -1554,12 +1649,17 @@ void refresh_ui() {
                 snprintf(tbadge, sizeof(tbadge), "TMR %uM", pm);
             }
             lv_label_set_text(s_lcd_badge_label, tbadge);
+        } else if (s_mode == FaceMode::Alarm) {
+            lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
+            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
+            lv_label_set_text(s_lcd_badge_label,
+                              st.alarm_ringing ? "WAKE!" : (st.alarm_enabled ? "ALM ON" : "ALM OFF"));
         } else {
             lv_obj_set_hidden(s_lcd_humidity_pct_label, false);
             lv_label_set_text(s_lcd_humidity_pct_label,
                               (s_forecast_page >= 1) ? "%RN" : "%RH");
             lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_14, LV_PART_MAIN);
-            lv_label_set_text(s_lcd_badge_label, "24H");
+            lv_label_set_text(s_lcd_badge_label, st.segment_test_active ? "888" : "24H");
         }
 
         if (s_mode == FaceMode::Stopwatch && st.lap_count > 0U) {
@@ -1572,6 +1672,9 @@ void refresh_ui() {
         } else if (s_mode == FaceMode::Timer) {
             lv_label_set_text(s_lcd_col1_tag, "END");
             lv_label_set_text(s_lcd_col2_tag, "PRESET");
+        } else if (s_mode == FaceMode::Alarm) {
+            lv_label_set_text(s_lcd_col1_tag, "IN");
+            lv_label_set_text(s_lcd_col2_tag, st.quiet_hours ? "QT ON" : "QT OFF");
         } else {
             lv_label_set_text(s_lcd_col1_tag, "RISE");
             lv_label_set_text(s_lcd_col2_tag, "SET");
@@ -1749,7 +1852,8 @@ void set_state(const State & state) {
 
 void cycle_mode() {
     switch (s_mode) {
-        case FaceMode::Clock: s_mode = FaceMode::Stopwatch; break;
+        case FaceMode::Clock: s_mode = FaceMode::Alarm; break;
+        case FaceMode::Alarm: s_mode = FaceMode::Stopwatch; break;
         case FaceMode::Stopwatch: s_mode = FaceMode::Timer; break;
         case FaceMode::Timer: s_mode = FaceMode::System; break;
         case FaceMode::System: s_mode = FaceMode::Clock; break;

@@ -24,6 +24,10 @@ struct PortalEvents {
   bool timer_toggle = false;
   bool timer_reset = false;
   bool reset_steps = false;
+  bool seg_test = false;
+  bool alarm_toggle = false;
+  bool alarm_hour = false;
+  bool alarm_min = false;
 };
 
 struct PortalRuntimeContext {

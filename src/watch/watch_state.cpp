@@ -480,6 +480,17 @@ bool parse_watch_config_json(const char * json, size_t length, WatchConfig * con
         const unsigned int v = doc["el_s"].as<unsigned int>();
         config->el_backlight_s = static_cast<uint8_t>(v < 2U ? 2U : (v > 30U ? 30U : v));
     }
+    if (doc["alarm_en"].is<bool>()) config->alarm_enabled = doc["alarm_en"].as<bool>();
+    if (doc["alarm_h"].is<unsigned int>()) {
+        const unsigned int h = doc["alarm_h"].as<unsigned int>();
+        if (h < 24U) config->alarm_hour = static_cast<uint8_t>(h);
+    }
+    if (doc["alarm_m"].is<unsigned int>()) {
+        const unsigned int m = doc["alarm_m"].as<unsigned int>();
+        if (m < 60U) config->alarm_minute = static_cast<uint8_t>(m);
+    }
+    if (doc["quiet_h"].is<bool>()) config->quiet_hours = doc["quiet_h"].as<bool>();
+    if (doc["retro"].is<bool>()) config->retro_melody = doc["retro"].as<bool>();
     return true;
 }
 
@@ -505,11 +516,55 @@ bool format_watch_config_json(const WatchConfig & config, bool mask_password,
     doc["sleep_s"] = config.sleep_timeout_s;
     doc["timer_preset"] = config.timer_preset_idx;
     doc["el_s"] = config.el_backlight_s;
+    doc["alarm_en"] = config.alarm_enabled;
+    doc["alarm_h"] = config.alarm_hour;
+    doc["alarm_m"] = config.alarm_minute;
+    doc["quiet_h"] = config.quiet_hours;
+    doc["retro"] = config.retro_melody;
 
     const size_t needed = measureJson(doc) + 1U;
     if (needed > out_size) return false;
     serializeJson(doc, out, out_size);
     return true;
+}
+
+bool chrono_is_bullseye(uint32_t elapsed_ms) {
+    return elapsed_ms >= 1000U && ((elapsed_ms / 10U) % 100U) == 0U;
+}
+
+uint16_t alarm_minutes_until(uint8_t now_hour, uint8_t now_minute,
+                               uint8_t alarm_hour, uint8_t alarm_minute) {
+    const uint16_t now_total = static_cast<uint16_t>((now_hour % 24U) * 60U + (now_minute % 60U));
+    const uint16_t alm_total = static_cast<uint16_t>((alarm_hour % 24U) * 60U + (alarm_minute % 60U));
+    if (alm_total > now_total) {
+        return static_cast<uint16_t>(alm_total - now_total);
+    }
+    return static_cast<uint16_t>(1440U - now_total + alm_total);
+}
+
+bool alarm_matches(const State & state, const WatchConfig & cfg) {
+    return state.time_valid && cfg.alarm_enabled &&
+           state.hour == cfg.alarm_hour && state.minute == cfg.alarm_minute &&
+           state.second <= 1U;
+}
+
+bool should_chime_at_hour(uint8_t hour, const WatchConfig & cfg) {
+    if (!cfg.hourly_chime || !cfg.speaker_enabled) return false;
+    if (cfg.quiet_hours && (hour >= 23U || hour < 7U)) return false;
+    return true;
+}
+
+void alarm_cycle_hour(WatchConfig * cfg) {
+    if (cfg == nullptr) return;
+    cfg->alarm_hour = static_cast<uint8_t>((cfg->alarm_hour + 1U) % 24U);
+    cfg->alarm_enabled = true;
+}
+
+void alarm_cycle_minute_step(WatchConfig * cfg, uint8_t step) {
+    if (cfg == nullptr || step == 0U) return;
+    const uint8_t rounded = static_cast<uint8_t>((cfg->alarm_minute / step) * step);
+    cfg->alarm_minute = static_cast<uint8_t>((rounded + step) % 60U);
+    cfg->alarm_enabled = true;
 }
 
 }  // namespace watch

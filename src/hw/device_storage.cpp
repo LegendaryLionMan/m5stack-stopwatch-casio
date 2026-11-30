@@ -8,6 +8,10 @@
 
 #include "watch_config.h"
 
+#ifndef WATCH_DEFAULT_CITY
+#define WATCH_DEFAULT_CITY "ZURICH"
+#endif
+
 namespace watch {
 namespace hw {
 namespace {
@@ -27,7 +31,7 @@ bool is_crash_reset(esp_reset_reason_t reason) {
 void populate_compile_defaults(WatchConfig* out) {
   if (out == nullptr) return;
   *out = WatchConfig{};
-  snprintf(out->city, sizeof(out->city), "%s", "ZURICH");
+  snprintf(out->city, sizeof(out->city), "%s", WATCH_DEFAULT_CITY);
   out->latitude = WATCH_LATITUDE;
   out->longitude = WATCH_LONGITUDE;
   snprintf(out->timezone, sizeof(out->timezone), "%s", WATCH_TIMEZONE);
@@ -110,7 +114,9 @@ bool load_watch_config(WatchConfig* out) {
   populate_compile_defaults(out);
 
   Preferences prefs;
-  if (!prefs.begin(kCfgNs, true)) {
+  // Open read-write once so initial boots create the namespace cleanly without
+  // an ESP-IDF NOT_FOUND log line while still checking the "init" sentinel.
+  if (!prefs.begin(kCfgNs, false)) {
     return false;
   }
   const bool initialized = prefs.getBool("init", false);
@@ -149,6 +155,13 @@ bool load_watch_config(WatchConfig* out) {
   if (out->el_backlight_s < 1 || out->el_backlight_s > 30) {
     out->el_backlight_s = 5;
   }
+  out->alarm_enabled = prefs.getBool("alarm_en", out->alarm_enabled);
+  out->alarm_hour = prefs.getUChar("alarm_h", out->alarm_hour);
+  if (out->alarm_hour >= 24U) out->alarm_hour = 7U;
+  out->alarm_minute = prefs.getUChar("alarm_m", out->alarm_minute);
+  if (out->alarm_minute >= 60U) out->alarm_minute = 30U;
+  out->quiet_hours = prefs.getBool("quiet_h", out->quiet_hours);
+  out->retro_melody = prefs.getBool("retro", out->retro_melody);
   prefs.end();
   return true;
 }
@@ -173,6 +186,11 @@ bool save_watch_config(const WatchConfig& cfg) {
                                ? cfg.timer_preset_idx
                                : 3);
   prefs.putUChar("el_s", cfg.el_backlight_s);
+  prefs.putBool("alarm_en", cfg.alarm_enabled);
+  prefs.putUChar("alarm_h", cfg.alarm_hour < 24U ? cfg.alarm_hour : 7U);
+  prefs.putUChar("alarm_m", cfg.alarm_minute < 60U ? cfg.alarm_minute : 30U);
+  prefs.putBool("quiet_h", cfg.quiet_hours);
+  prefs.putBool("retro", cfg.retro_melody);
   prefs.end();
   return true;
 }

@@ -9,6 +9,11 @@
 #include <string.h>
 
 #include "hw/device_storage.h"
+#include "watch_config.h"
+
+#ifndef WATCH_AP_PREFIX
+#define WATCH_AP_PREFIX "CASIO-SW"
+#endif
 
 namespace watch {
 namespace hw {
@@ -28,7 +33,7 @@ WebServer s_server(kHttpPort);
 DNSServer s_dns;
 bool s_http_running = false;
 bool s_ap_running = false;
-char s_ap_ssid[28] = "CASIO-STOPWATCH";
+char s_ap_ssid[28] = WATCH_AP_PREFIX;
 
 ScannedAp s_scan_cache[kMaxScannedAps] = {};
 size_t s_scan_count = 0;
@@ -219,6 +224,10 @@ void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
   (*doc)["cpu_mhz"] = st.cpu_mhz;
   (*doc)["temp_c"] = st.weather.current_valid ? st.weather.temperature_c : 0.0f;
   (*doc)["weather_valid"] = st.weather.current_valid;
+  (*doc)["alarm_en"] = st.alarm_enabled;
+  (*doc)["alarm_h"] = st.alarm_hour;
+  (*doc)["alarm_m"] = st.alarm_minute;
+  (*doc)["alarm_ring"] = st.alarm_ringing;
 }
 
 void build_logs_json(JsonDocument* doc) {
@@ -284,6 +293,22 @@ bool apply_action_name(const char* name, PortalEvents* ev) {
   }
   if (strcmp(name, "erase_coredump") == 0) {
     ev->erase_coredump_requested = true;
+    return true;
+  }
+  if (strcmp(name, "seg_test") == 0) {
+    ev->seg_test = true;
+    return true;
+  }
+  if (strcmp(name, "alarm_toggle") == 0) {
+    ev->alarm_toggle = true;
+    return true;
+  }
+  if (strcmp(name, "alarm_hour") == 0) {
+    ev->alarm_hour = true;
+    return true;
+  }
+  if (strcmp(name, "alarm_min") == 0) {
+    ev->alarm_min = true;
     return true;
   }
   return false;
@@ -530,7 +555,7 @@ void process_serial_line(const char* line, size_t len,
 bool start_portal(bool start_softap) {
   uint8_t mac[6] = {};
   WiFi.macAddress(mac);
-  snprintf(s_ap_ssid, sizeof(s_ap_ssid), "CASIO-SW-%02X%02X", mac[4], mac[5]);
+  snprintf(s_ap_ssid, sizeof(s_ap_ssid), "%s-%02X%02X", WATCH_AP_PREFIX, mac[4], mac[5]);
 
   if (start_softap && !s_ap_running) {
     run_pre_ap_scan();

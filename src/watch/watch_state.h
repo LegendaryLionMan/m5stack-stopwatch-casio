@@ -50,6 +50,11 @@ struct WatchConfig {
     uint16_t sleep_timeout_s = 90;
     uint8_t timer_preset_idx = 3;
     uint8_t el_backlight_s = 5;
+    bool alarm_enabled = false;
+    uint8_t alarm_hour = 7;
+    uint8_t alarm_minute = 30;
+    bool quiet_hours = true;   // Silence hourly chime 23:00-06:59.
+    bool retro_melody = true;  // 8-bit chiptune alarm/timer melody.
 };
 
 struct ChronoSession {
@@ -108,7 +113,15 @@ struct State {
     bool haptic_enabled = true;
     bool hourly_chime = true;
     bool tilt_wake_enabled = true;
+    bool quiet_hours = true;
+    bool retro_melody = true;
     bool aod_active = false;
+    bool segment_test_active = false;
+
+    bool alarm_enabled = false;
+    uint8_t alarm_hour = 7;
+    uint8_t alarm_minute = 30;
+    bool alarm_ringing = false;
 
     bool safe_mode = false;
     bool coredump_present = false;
@@ -140,12 +153,20 @@ bool parse_open_meteo_json(const char * json, size_t length, Weather * output);
 bool chrono_record_lap(ChronoSession * session);
 void chrono_cycle_lap(ChronoSession * session);
 void chrono_reset(ChronoSession * session);
+bool chrono_is_bullseye(uint32_t elapsed_ms);
 
 void timer_init(CountdownTimer * timer, uint8_t preset_idx);
 void timer_cycle_preset(CountdownTimer * timer);
 void timer_reset(CountdownTimer * timer);
 void timer_toggle(CountdownTimer * timer);
 bool timer_tick(CountdownTimer * timer, uint32_t dt_ms);
+
+uint16_t alarm_minutes_until(uint8_t now_hour, uint8_t now_minute,
+                               uint8_t alarm_hour, uint8_t alarm_minute);
+bool alarm_matches(const State & state, const WatchConfig & cfg);
+bool should_chime_at_hour(uint8_t hour, const WatchConfig & cfg);
+void alarm_cycle_hour(WatchConfig * cfg);
+void alarm_cycle_minute_step(WatchConfig * cfg, uint8_t step = 5);
 
 void log_push(const char * line);
 void log_push_fmt(const char * fmt, ...);

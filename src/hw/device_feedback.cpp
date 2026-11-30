@@ -28,7 +28,7 @@ bool s_imu_ready = false;
 bool s_vib_active = false;
 uint32_t s_vib_end_ms = 0;
 
-constexpr size_t kMaxToneQueue = 6;
+constexpr size_t kMaxToneQueue = 12;
 ToneStep s_tone_queue[kMaxToneQueue] = {};
 size_t s_tone_head = 0;
 size_t s_tone_tail = 0;
@@ -231,12 +231,27 @@ void play_hourly_chime() {
   trigger_haptic_pulse(35, 180);
 }
 
-void play_alarm_burst() {
-  enqueue_tone(3850, 65, 55);
-  enqueue_tone(4200, 65, 55);
-  enqueue_tone(3850, 65, 55);
-  enqueue_tone(4400, 110, 40);
+void play_alarm_burst(bool retro_melody) {
+  if (retro_melody) {
+    // Crisp 8-bit chiptune wake motif (C6-E6-G6-C7).
+    enqueue_tone(1047, 70, 30);
+    enqueue_tone(1319, 70, 30);
+    enqueue_tone(1568, 70, 30);
+    enqueue_tone(2093, 125, 40);
+  } else {
+    enqueue_tone(3850, 65, 55);
+    enqueue_tone(4200, 65, 55);
+    enqueue_tone(3850, 65, 55);
+    enqueue_tone(4400, 110, 40);
+  }
   trigger_haptic_pulse(120, 240);
+}
+
+void play_retro_fanfare() {
+  enqueue_tone(1568, 50, 25);
+  enqueue_tone(1976, 50, 25);
+  enqueue_tone(2637, 95, 30);
+  trigger_haptic_pulse(65, 210);
 }
 
 void stop_all_feedback() {

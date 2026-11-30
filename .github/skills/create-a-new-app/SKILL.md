@@ -12,11 +12,19 @@ intact.
 
 ## Choose the focused workflow
 
-- For app structure and feature implementation, follow this skill.
+- For app structure and feature implementation, follow this skill and [AGENTS.md](../../AGENTS.md).
 - For panel power, I2C, and LVGL initialization, use
   [m5stack-stopwatch-display-bringup](../m5stack-stopwatch-display-bringup/SKILL.md).
+- For power telemetry, AMOLED AOD, and battery light sleep, use
+  [stopwatch-power-aod](../stopwatch-power-aod/SKILL.md).
+- For speaker tunes, vibration motor haptics, and `BMI270` IMU gestures, use
+  [stopwatch-sensors-haptics](../stopwatch-sensors-haptics/SKILL.md).
+- For NVS config persistence, flash core dumps, Web Serial, and SoftAP portals, use
+  [stopwatch-provisioning-nvs](../stopwatch-provisioning-nvs/SKILL.md).
 - For circular layout, overlap checks, and visual QA, use
   [design-stopwatch-layout](../design-stopwatch-layout/SKILL.md).
+- For wearer Quick Reference Cards and HTML configurators, use
+  [stopwatch-user-qrc](../stopwatch-user-qrc/SKILL.md).
 - For native QA, device build, upload, and final verification, use
   [build-test-flash-stopwatch](../build-test-flash-stopwatch/SKILL.md).
 - For boot logs, reset causes, and a black screen, use
@@ -45,9 +53,9 @@ panel power/reset requirements, not generic `M5Unified` boilerplate.
 - Keep `board_build.arduino.memory_type = qio_opi` in `platformio.ini`; the
   StopWatch target needs OPI PSRAM for its `CO5300` AMOLED framebuffer.
 - Query `M5.Display.width()` and `M5.Display.height()` after `M5.begin()` and
-  pass those exact values to `lv_display_create()`. Hardware reports `468 × 468`,
-  while the native SDL simulator runs at `466 × 466`; center a `466 × 466` UI
-  container inside the host screen rather than forcing the panel dimensions.
+  pass those exact values to `lv_display_create()`. Both ESP32 hardware and the
+  native SDL simulator run at `468 × 468`; avoid assuming hardcoded offsets
+  without verifying on native captures.
 - Keep `LV_BUILD_EXAMPLES` and `LV_BUILD_DEMOS` set to `0` in both
   `include/esp32/lv_conf.h` and `include/native/lv_conf.h`, and keep
   `LV_COLOR_FORMAT_RGB565` on the ESP32 target.

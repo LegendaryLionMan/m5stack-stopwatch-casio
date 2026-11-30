@@ -3,11 +3,8 @@
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <driver/gpio.h>
 #include <esp_bt.h>
 #include <esp_bt_main.h>
-#include <esp_heap_caps.h>
-#include <esp_sleep.h>
 #include <esp_system.h>
 #include <math.h>
 #include <string.h>
@@ -16,6 +13,7 @@
 #include "hw/device_display.h"
 #include "hw/device_feedback.h"
 #include "hw/device_portal.h"
+#include "hw/device_power.h"
 #include "hw/device_storage.h"
 #include "open_meteo_root_ca.h"
 #include "ui/watch_face.h"
@@ -32,6 +30,7 @@ constexpr uint32_t kWifiRetryMs = 30000;
 constexpr uint32_t kDiagnosticIntervalMs = 5000;
 constexpr uint32_t kBootHealthyConfirmMs = 10000;
 constexpr uint32_t kPowerPollMs = 1000;
+constexpr uint32_t kSegmentTestMs = 2500;
 constexpr int kMaxWeatherResponseBytes = 16384;
 
 watch::State s_state;
@@ -51,10 +50,11 @@ uint32_t s_last_loop_ms = 0;
 uint32_t s_last_activity_ms = 0;
 uint32_t s_el_started_ms = 0;
 uint32_t s_last_alarm_burst_ms = 0;
+uint32_t s_seg_test_until_ms = 0;
 
 uint8_t s_base_brightness = 180;
-uint8_t s_current_cpu_mhz = 240;
 int16_t s_last_chime_hour = -1;
+int32_t s_last_alarm_day_min = -1;
 bool s_el_prev_on = false;
 bool s_wifi_has_ip = false;
 bool s_ntp_requested = false;
@@ -85,13 +85,6 @@ bool configured_location() {
            s_config.longitude >= -180.0 && s_config.longitude <= 180.0;
 }
 
-void apply_cpu_freq(uint32_t target_mhz) {
-    if (target_mhz == s_current_cpu_mhz) return;
-    setCpuFrequencyMhz(target_mhz);
-    s_current_cpu_mhz = static_cast<uint8_t>(getCpuFrequencyMhz());
-    s_state.cpu_mhz = s_current_cpu_mhz;
-}
-
 void sync_config_into_state() {
     snprintf(s_state.city, sizeof(s_state.city), "%s",
              s_config.city[0] != '\0' ? s_config.city : "ZURICH");
@@ -99,6 +92,11 @@ void sync_config_into_state() {
     s_state.haptic_enabled = s_config.haptic_enabled;
     s_state.hourly_chime = s_config.hourly_chime;
     s_state.tilt_wake_enabled = s_config.tilt_wake_enabled;
+    s_state.alarm_enabled = s_config.alarm_enabled;
+    s_state.alarm_hour = s_config.alarm_hour;
+    s_state.alarm_minute = s_config.alarm_minute;
+    s_state.quiet_hours = s_config.quiet_hours;
+    s_state.retro_melody = s_config.retro_melody;
 }
 
 void sync_runtime_models_into_state() {
@@ -134,10 +132,33 @@ void mark_user_activity(uint32_t now_ms) {
     s_last_activity_ms = now_ms;
     if (s_state.aod_active) {
         s_state.aod_active = false;
-        M5.Display.setBrightness(watch::ui::el_backlight_active() ? 255 : s_base_brightness);
-        apply_cpu_freq(240);
+        M5.Display.setBrightness(
+            watch::ui::el_backlight_active() ? 255 : s_base_brightness);
+        watch::hw::set_cpu_mhz(240);
         watch::ui::set_state(s_state);
     }
+}
+
+void dismiss_ringing(uint32_t now_ms) {
+    if (s_timer.finished) {
+        watch::timer_reset(&s_timer);
+    }
+    if (s_state.alarm_ringing) {
+        s_state.alarm_ringing = false;
+        watch::hw::stop_all_feedback();
+        watch::log_push("Alarm stopped");
+    }
+    mark_user_activity(now_ms);
+}
+
+void trigger_segment_test(uint32_t now_ms) {
+    watch::ui::set_mode(watch::ui::FaceMode::Clock);
+    s_state.segment_test_active = true;
+    s_seg_test_until_ms = now_ms + kSegmentTestMs;
+    watch::hw::play_retro_fanfare();
+    watch::log_push("CASIo segment test");
+    sync_runtime_models_into_state();
+    watch::ui::set_state(s_state);
 }
 
 bool enable_bluetooth() {
@@ -304,7 +325,7 @@ bool fetch_weather() {
         return false;
     }
 
-    apply_cpu_freq(240);
+    watch::hw::set_cpu_mhz(240);
     WiFiClientSecure client;
     client.setCACert(watch::hw::kOpenMeteoRootCa);
     HTTPClient http;
@@ -351,28 +372,6 @@ bool fetch_weather() {
     return true;
 }
 
-void update_power_and_memory() {
-    const int32_t level = M5.Power.getBatteryLevel();
-    s_state.battery_valid = level >= 0;
-    if (s_state.battery_valid) {
-        s_state.battery_percent = static_cast<uint8_t>(
-            level > 100 ? 100 : level);
-    }
-    const int16_t bat_mv = M5.Power.getBatteryVoltage();
-    const int16_t vbus_mv = M5.Power.getVBUSVoltage();
-    s_state.battery_mv = bat_mv > 0 ? static_cast<uint16_t>(bat_mv) : 0U;
-    s_state.vbus_mv = vbus_mv > 0 ? static_cast<uint16_t>(vbus_mv) : 0U;
-    s_state.battery_charging = M5.Power.isCharging();
-
-    s_state.free_dram_kb = static_cast<uint16_t>(
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U);
-    s_state.free_psram_kb = static_cast<uint16_t>(
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U);
-    s_state.stack_hwm_words = static_cast<uint16_t>(
-        uxTaskGetStackHighWaterMark(nullptr));
-    s_state.cpu_mhz = static_cast<uint8_t>(getCpuFrequencyMhz());
-}
-
 void record_lap_action() {
     if (watch::chrono_record_lap(&s_chrono)) {
         watch::hw::play_lap_feedback();
@@ -385,16 +384,16 @@ void record_lap_action() {
 
 void handle_buttons(uint32_t now) {
     bool activity = false;
+    const bool was_ringing = s_state.alarm_ringing || s_timer.finished;
 
     if (M5.BtnA.wasPressed()) {
         activity = true;
-        if (s_state.aod_active) {
-            mark_user_activity(now);
+        if (s_state.aod_active || was_ringing) {
+            dismiss_ringing(now);
             watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
             return;
-        }
-        if (s_timer.finished) {
-            watch::timer_reset(&s_timer);
         }
         watch::ui::cycle_mode();
         watch::hw::play_key_chirp();
@@ -424,7 +423,12 @@ void handle_buttons(uint32_t now) {
         } else if (M5.BtnB.wasClicked()) {
             activity = true;
             s_chrono.running = !s_chrono.running;
-            watch::hw::play_key_chirp();
+            if (!s_chrono.running && watch::chrono_is_bullseye(s_chrono.elapsed_ms)) {
+                watch::hw::play_retro_fanfare();
+                watch::log_push("Chrono BULLSEYE .00!");
+            } else {
+                watch::hw::play_key_chirp();
+            }
             sync_runtime_models_into_state();
             watch::ui::set_state(s_state);
         }
@@ -446,6 +450,40 @@ void handle_buttons(uint32_t now) {
         } else if (M5.BtnB.wasClicked()) {
             activity = true;
             watch::timer_toggle(&s_timer);
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        }
+    } else if (mode == watch::ui::FaceMode::Alarm) {
+        if (M5.BtnB.wasHold()) {
+            activity = true;
+            watch::alarm_cycle_minute_step(&s_config, 5);
+            watch::hw::save_watch_config(s_config);
+            sync_config_into_state();
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        } else if (M5.BtnB.wasDoubleClicked()) {
+            activity = true;
+            watch::alarm_cycle_hour(&s_config);
+            watch::hw::save_watch_config(s_config);
+            sync_config_into_state();
+            watch::hw::play_key_chirp();
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
+        } else if (M5.BtnB.wasClicked()) {
+            activity = true;
+            if (s_state.alarm_ringing) {
+                dismiss_ringing(now);
+            } else {
+                s_config.alarm_enabled = !s_config.alarm_enabled;
+                watch::hw::save_watch_config(s_config);
+                sync_config_into_state();
+                watch::log_push_fmt("Alarm %02u:%02u %s",
+                                    static_cast<unsigned>(s_config.alarm_hour),
+                                    static_cast<unsigned>(s_config.alarm_minute),
+                                    s_config.alarm_enabled ? "ON" : "OFF");
+            }
             watch::hw::play_key_chirp();
             sync_runtime_models_into_state();
             watch::ui::set_state(s_state);
@@ -484,7 +522,10 @@ void handle_buttons(uint32_t now) {
             watch::ui::set_state(s_state);
         }
     } else {
-        if (M5.BtnB.wasPressed()) {
+        if (M5.BtnB.wasHold()) {
+            activity = true;
+            trigger_segment_test(now);
+        } else if (M5.BtnB.wasClicked()) {
             activity = true;
             if (s_state.aod_active) {
                 mark_user_activity(now);
@@ -497,8 +538,10 @@ void handle_buttons(uint32_t now) {
 
     if (M5.Touch.getDetail().wasPressed()) {
         activity = true;
-        if (s_timer.finished) {
-            watch::timer_reset(&s_timer);
+        if (was_ringing) {
+            dismiss_ringing(now);
+            sync_runtime_models_into_state();
+            watch::ui::set_state(s_state);
         }
     }
 
@@ -594,49 +637,82 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
         s_state.step_count = 0;
         refresh = true;
     }
+    if (ev.seg_test) {
+        mark_user_activity(now);
+        trigger_segment_test(now);
+    }
+    if (ev.alarm_toggle) {
+        s_config.alarm_enabled = !s_config.alarm_enabled;
+        watch::hw::save_watch_config(s_config);
+        sync_config_into_state();
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.alarm_hour) {
+        watch::alarm_cycle_hour(&s_config);
+        watch::hw::save_watch_config(s_config);
+        sync_config_into_state();
+        mark_user_activity(now);
+        refresh = true;
+    }
+    if (ev.alarm_min) {
+        watch::alarm_cycle_minute_step(&s_config, 5);
+        watch::hw::save_watch_config(s_config);
+        sync_config_into_state();
+        mark_user_activity(now);
+        refresh = true;
+    }
     if (refresh) {
         sync_runtime_models_into_state();
         watch::ui::set_state(s_state);
     }
 }
 
-void maybe_enter_battery_light_sleep(uint32_t now) {
+void maybe_sleep_on_battery(uint32_t now) {
     if (s_config.sleep_timeout_s == 0U) return;
-    if (s_state.vbus_mv >= 4000U || s_state.battery_charging) return;
-    if (s_chrono.running || s_timer.running || s_timer.finished) return;
+    if (s_chrono.running || s_timer.running || s_timer.finished ||
+        s_state.alarm_ringing) {
+        return;
+    }
     if (watch::hw::portal_is_active() || watch::ui::el_backlight_active()) return;
-    if (now - s_last_activity_ms < static_cast<uint32_t>(s_config.sleep_timeout_s) * 1000UL) {
+    if (now - s_last_activity_ms <
+        static_cast<uint32_t>(s_config.sleep_timeout_s) * 1000UL) {
         return;
     }
 
-    Serial.println("[power] entering battery light sleep (wake: BtnA/BtnB)");
-    watch::log_push("Light sleep");
-    Serial.flush();
-    watch::hw::stop_all_feedback();
+    uint32_t wake_s = 0;
+    if (s_config.alarm_enabled && s_state.time_valid) {
+        const uint16_t mins_left = watch::alarm_minutes_until(
+            s_state.hour, s_state.minute, s_config.alarm_hour, s_config.alarm_minute);
+        const uint32_t secs_left =
+            static_cast<uint32_t>(mins_left) * 60U -
+            (s_state.second < 60U ? s_state.second : 0U);
+        wake_s = secs_left > 5U ? secs_left : 5U;
+    }
 
-    M5.Display.sleep();
-    gpio_wakeup_enable(GPIO_NUM_1, GPIO_INTR_LOW_LEVEL);
-    gpio_wakeup_enable(GPIO_NUM_2, GPIO_INTR_LOW_LEVEL);
-    esp_sleep_enable_gpio_wakeup();
-    esp_light_sleep_start();
-
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
-    gpio_wakeup_disable(GPIO_NUM_1);
-    gpio_wakeup_disable(GPIO_NUM_2);
-    M5.Display.wakeup();
+    const auto wake = watch::hw::enter_battery_light_sleep(s_base_brightness, wake_s);
+    if (wake == watch::hw::WakeCause::None) return;
 
     const uint32_t wake_ms = millis();
     s_last_loop_ms = wake_ms;
     s_last_lv_tick_ms = wake_ms;
     s_state.aod_active = false;
-    M5.Display.setBrightness(s_base_brightness);
     mark_user_activity(wake_ms);
     M5.update();
     read_clock(&s_state);
-    update_power_and_memory();
+    watch::hw::sample_power_and_memory(&s_state);
+
+    if (wake == watch::hw::WakeCause::AlarmTimer && s_config.alarm_enabled) {
+        s_state.alarm_ringing = true;
+        watch::ui::set_mode(watch::ui::FaceMode::Alarm);
+        watch::hw::play_alarm_burst(s_config.retro_melody);
+        s_last_alarm_burst_ms = wake_ms;
+        watch::log_push("Alarm wake!");
+    } else {
+        watch::log_push("Woke from sleep");
+    }
     sync_runtime_models_into_state();
     watch::ui::set_state(s_state);
-    watch::log_push("Woke from sleep");
 }
 
 }  // namespace
@@ -696,7 +772,7 @@ void setup() {
     }
 
     read_clock(&s_state);
-    update_power_and_memory();
+    watch::hw::sample_power_and_memory(&s_state);
     sync_runtime_models_into_state();
     watch::ui::set_state(s_state);
     lv_timer_handler();
@@ -723,18 +799,26 @@ void loop() {
         }
     }
 
+    if (s_state.segment_test_active &&
+        static_cast<int32_t>(now - s_seg_test_until_ms) >= 0) {
+        s_state.segment_test_active = false;
+        watch::ui::set_state(s_state);
+    }
+
     if (s_chrono.running) {
         s_chrono.elapsed_ms += dt_ms;
     }
     if (watch::timer_tick(&s_timer, dt_ms)) {
         mark_user_activity(now);
         watch::ui::set_mode(watch::ui::FaceMode::Timer);
-        watch::hw::play_alarm_burst();
+        watch::hw::play_alarm_burst(s_config.retro_melody);
         s_last_alarm_burst_ms = now;
         watch::log_push("Timer finished!");
     }
-    if (s_timer.finished && (now - s_last_alarm_burst_ms >= 2200U)) {
-        watch::hw::play_alarm_burst();
+
+    if ((s_timer.finished || s_state.alarm_ringing) &&
+        (now - s_last_alarm_burst_ms >= 2200U)) {
+        watch::hw::play_alarm_burst(s_config.retro_melody);
         s_last_alarm_burst_ms = now;
     }
 
@@ -762,21 +846,38 @@ void loop() {
     pctx.config = &s_config;
     pctx.coredump_summary = s_boot_health.coredump_summary;
     pctx.reset_reason = reset_reason_name(esp_reset_reason());
-    const auto portal_ev = watch::hw::poll_portal_and_serial(pctx);
-    apply_portal_events(portal_ev, now);
+    apply_portal_events(watch::hw::poll_portal_and_serial(pctx), now);
 
     update_network();
     read_clock(&s_state);
     if (now - s_last_power_poll_ms >= kPowerPollMs) {
         s_last_power_poll_ms = now;
-        update_power_and_memory();
+        watch::hw::sample_power_and_memory(&s_state);
     }
 
-    // Top-of-hour Casio hourly chime.
+    // Daily alarm trigger (latched once per minute on matching day+hour+min).
+    if (watch::alarm_matches(s_state, s_config)) {
+        const int32_t day_min_key =
+            static_cast<int32_t>(s_state.day) * 1440 +
+            static_cast<int32_t>(s_state.hour) * 60 + s_state.minute;
+        if (s_last_alarm_day_min != day_min_key) {
+            s_last_alarm_day_min = day_min_key;
+            s_state.alarm_ringing = true;
+            mark_user_activity(now);
+            watch::ui::set_mode(watch::ui::FaceMode::Alarm);
+            watch::hw::play_alarm_burst(s_config.retro_melody);
+            s_last_alarm_burst_ms = now;
+            watch::log_push_fmt("Alarm! %02u:%02u",
+                                static_cast<unsigned>(s_config.alarm_hour),
+                                static_cast<unsigned>(s_config.alarm_minute));
+        }
+    }
+
+    // Top-of-hour Casio chime respecting Night Quiet Hours (23:00-06:59).
     if (s_state.time_valid && s_state.minute == 0U && s_state.second <= 1U &&
         s_last_chime_hour != static_cast<int16_t>(s_state.hour)) {
         s_last_chime_hour = static_cast<int16_t>(s_state.hour);
-        if (s_config.hourly_chime) {
+        if (watch::should_chime_at_hour(s_state.hour, s_config)) {
             watch::hw::play_hourly_chime();
             watch::log_push_fmt("Chime %02u:00", static_cast<unsigned>(s_state.hour));
         }
@@ -802,19 +903,22 @@ void loop() {
     // Adaptive CPU clock & AOD transition.
     const bool busy =
         s_chrono.running || s_timer.running || s_timer.finished ||
+        s_state.alarm_ringing || s_state.segment_test_active ||
         watch::hw::portal_is_active() || s_el_prev_on ||
         (now - s_last_activity_ms < 4000U);
-    apply_cpu_freq(busy ? 240 : 80);
+    watch::hw::set_cpu_mhz(busy ? 240 : 80);
 
     const bool prevent_aod =
         s_chrono.running || s_timer.running || s_timer.finished ||
+        s_state.alarm_ringing || s_state.segment_test_active ||
         watch::hw::portal_is_active() || s_el_prev_on ||
         (watch::ui::current_mode() == watch::ui::FaceMode::System);
     if (!s_state.aod_active && !prevent_aod && s_config.aod_timeout_s > 0U &&
-        (now - s_last_activity_ms >= static_cast<uint32_t>(s_config.aod_timeout_s) * 1000UL)) {
+        (now - s_last_activity_ms >=
+         static_cast<uint32_t>(s_config.aod_timeout_s) * 1000UL)) {
         s_state.aod_active = true;
         M5.Display.setBrightness(28);
-        apply_cpu_freq(80);
+        watch::hw::set_cpu_mhz(80);
         sync_runtime_models_into_state();
         watch::ui::set_state(s_state);
     }
@@ -833,7 +937,7 @@ void loop() {
     }
     lv_timer_handler();
 
-    maybe_enter_battery_light_sleep(millis());
+    maybe_sleep_on_battery(millis());
 
     const uint32_t weather_interval =
         s_weather_last_ok ? kWeatherRefreshMs : kWeatherRetryMs;
