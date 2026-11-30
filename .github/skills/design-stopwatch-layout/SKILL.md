@@ -106,19 +106,23 @@ configuration, or secrets to external tools.
 ## 6. Rendering Speed & Fast Partial Redraws
 
 - Set `#define LV_DEF_REFR_PERIOD 16` (`~60 Hz`) in both
-  `include/esp32/lv_conf.h` and `include/native/lv_conf.h`.
-- **Bake static canvas layers once**: Pre-render chrome rings, bezels, hollow
-  ghost `8` segments, and inactive progress borders into cached PSRAM buffers
-  (`s_lcd_static_buf`), copying the baked background and drawing only lit shapes.
+  `include/esp32/lv_conf.h` and `include/native/lv_conf.h`. Keep unused
+  `LV_DRAW_SW_SUPPORT_*` software blend formats disabled on ESP32 (`RGB565`
+  + `A8` only) and put hot LVGL handlers (`LV_ATTRIBUTE_TIMER_HANDLER`,
+  `TICK_INC`, `FLUSH_READY`) in `IRAM_ATTR` via `include/esp32/lv_attr_esp32.h`.
+- **Pre-bake static backdrops and digit sprites at boot**: Pre-render Normal
+  and EL static layers (`s_lcd_static_pool[3][2]`) and `0–9`/`-`/` ` PSRAM
+  digit sprite banks (`DigitSpriteCache`) during `create()` so mode cycling
+  and first EL presses incur zero runtime polygon/ghost rebuilds.
 - **No per-pixel `sqrtf()` in polygon rasterizers**: Precompute outward unit
-  edge normals once per polygon (`fill_convex_poly`) and write opaque `uint16_t`
-  spans directly using 32-bit fills where possible.
-- **Dirty-rect partial canvas invalidation**: For high-frequency ticks (Chrono
-  centiseconds, Timer centiseconds, clock seconds), track a full dynamic key
-  (`LcdFastKey` covering mode, run state, telemetry, weather hash, AOD) so when
-  only the small counter strip changes, you patch and call
-  `lv_obj_invalidate_area()` on its tight **even-aligned `CO5300` box** rather
-  than flushing the whole canvas every frame.
+  edge normals once per polygon (`fill_convex_poly`), apply selective `-O2`
+  (`WATCH_HOT_FN`) on tight loops, and write opaque `uint16_t` spans directly.
+- **Multi-rect partial invalidation & unchanged-widget gating**: Track full LCD
+  dependencies (`LcdFastKey` + `timer_end_min`) and outer dial dependencies
+  (`compute_outer_ui_sig()`, `UiStyleCache`, `set_label_text_if_changed()`) so
+  unchanged labels never trigger spurious flushes when idle, and changed `MM:SS`,
+  colon, `sec`/`cs`, or Row-4 blocks invalidate tight **even-aligned `CO5300`
+  rects** (`PartialRectList`) without redrawing the full canvas.
 
 ## Acceptance checklist
 

@@ -8,9 +8,12 @@
 
 #ifdef ARDUINO
 #include <esp_heap_caps.h>
+#define WATCH_HOT_FN __attribute__((optimize("O2")))
 #if STOPWATCH_BENCH
 #include <esp_timer.h>
 #endif
+#else
+#define WATCH_HOT_FN
 #endif
 
 namespace watch {
@@ -77,15 +80,32 @@ constexpr Rgb kLcdBevelElLight = {144, 245, 252};
 
 uint16_t * s_chrome_buf = nullptr;
 uint16_t * s_lcd_buf = nullptr;
+uint16_t * s_lcd_static_pool[3][2] = {};
 uint16_t * s_lcd_static_buf = nullptr;
 uint16_t * s_left_wing_buf = nullptr;
 uint16_t * s_right_wing_buf = nullptr;
 uint16_t * s_weather_buf = nullptr;
 void (*s_row3_tap_cb)(bool right_side) = nullptr;
 
-bool s_lcd_static_valid = false;
-FaceMode s_lcd_static_mode = FaceMode::Clock;
-bool s_lcd_static_el = false;
+uint8_t lcd_static_kind(FaceMode mode) {
+    if (mode == FaceMode::System) return 0U;
+    if (mode == FaceMode::Clock) return 1U;
+    return 2U;
+}
+
+struct PartialRectList {
+    lv_area_t rects[8];
+    int count = 0;
+
+    void add_local(int32_t px0, int32_t py0, int32_t pw, int32_t ph) {
+        if (count >= 8 || pw <= 0 || ph <= 0) return;
+        rects[count].x1 = kLcdCanvasX + px0;
+        rects[count].y1 = kLcdCanvasY + py0;
+        rects[count].x2 = kLcdCanvasX + px0 + pw - 1;
+        rects[count].y2 = kLcdCanvasY + py0 + ph - 1;
+        ++count;
+    }
+};
 
 struct LcdFastKey {
     bool valid = false;
@@ -115,6 +135,7 @@ struct LcdFastKey {
     uint8_t lap_count = 0;
     uint8_t lap_view = 0;
     uint32_t lap_ms = 0;
+    uint16_t timer_end_min = 0;
     uint8_t bar_blocks = 0;
     bool bar_lit = false;
     char big[4] = {};
@@ -123,6 +144,40 @@ struct LcdFastKey {
     uint32_t wx_key = 0;
 };
 LcdFastKey s_prev_lcd;
+bool s_outer_sig_valid = false;
+uint32_t s_prev_outer_sig = 0;
+
+struct UiStyleCache {
+    bool valid = false;
+    bool el = false;
+    bool left_wifi = false;
+    bool right_imu = false;
+    bool temp_fc = false;
+    bool badge_small = false;
+};
+UiStyleCache s_style_cache;
+
+void reset_static_flags() {
+    s_outer_sig_valid = false;
+    s_style_cache = UiStyleCache{};
+}
+
+struct DigitSpriteCache {
+    static constexpr int kGlyphCount = 12;  // '0'..'9', '-', ' '
+    static constexpr int32_t kBigOx = -2;
+    static constexpr int32_t kBigOy = -2;
+    static constexpr int32_t kBigW = 52;
+    static constexpr int32_t kBigH = 88;
+    static constexpr int32_t kSecOx = -1;
+    static constexpr int32_t kSecOy = -1;
+    static constexpr int32_t kSecW = 30;
+    static constexpr int32_t kSecH = 48;
+
+    bool built[2] = {false, false};
+    uint16_t * big[2] = {nullptr, nullptr};
+    uint16_t * sec[2] = {nullptr, nullptr};
+};
+DigitSpriteCache s_digit_sprites;
 
 lv_obj_t * s_root = nullptr;
 lv_obj_t * s_chrome_canvas = nullptr;
@@ -219,7 +274,7 @@ inline void blend_px(uint16_t * buf, int32_t w, int32_t h, int32_t x, int32_t y,
     buf[y * w + x] = pack_rgb(lerp_rgb(bg, color, alpha));
 }
 
-void fill_buf(uint16_t * buf, int32_t w, int32_t h, Rgb color) {
+WATCH_HOT_FN void fill_buf(uint16_t * buf, int32_t w, int32_t h, Rgb color) {
     if (buf == nullptr) return;
     const uint16_t px = pack_rgb(color);
     const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
@@ -234,7 +289,7 @@ void fill_buf(uint16_t * buf, int32_t w, int32_t h, Rgb color) {
     }
 }
 
-void fill_rect_aa(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+WATCH_HOT_FN void fill_rect_aa(uint16_t * buf, int32_t w, int32_t h, float x, float y,
                   float rw, float rh, Rgb color, float alpha = 1.0f) {
     const int32_t x0 = static_cast<int32_t>(floorf(x));
     const int32_t y0 = static_cast<int32_t>(floorf(y));
@@ -285,7 +340,7 @@ void fill_round_rect(uint16_t * buf, int32_t w, int32_t h, int32_t rx, int32_t r
     }
 }
 
-void stroke_round_rect(uint16_t * buf, int32_t w, int32_t h, float rx, float ry,
+WATCH_HOT_FN void stroke_round_rect(uint16_t * buf, int32_t w, int32_t h, float rx, float ry,
                        float rw, float rh, float radius, float thickness, Rgb color) {
     const float half_t = thickness * 0.5f;
     const float r = fminf(radius, fminf(rw * 0.5f, rh * 0.5f));
@@ -350,7 +405,7 @@ float point_segment_dist(float px, float py, float x0, float y0, float x1, float
     return sqrtf((px - proj_x) * (px - proj_x) + (py - proj_y) * (py - proj_y));
 }
 
-void draw_capsule_line(uint16_t * buf, int32_t w, int32_t h, float x0, float y0,
+WATCH_HOT_FN void draw_capsule_line(uint16_t * buf, int32_t w, int32_t h, float x0, float y0,
                        float x1, float y1, float width, Rgb color,
                        float alpha = 1.0f) {
     const float half_w = width * 0.5f;
@@ -383,7 +438,7 @@ void draw_poly_outline(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
     }
 }
 
-void fill_convex_poly(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
+WATCH_HOT_FN void fill_convex_poly(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
                       size_t count, Rgb color, float alpha = 1.0f) {
     if (buf == nullptr || count < 3 || count > 16 || alpha <= 0.0f) return;
     float min_x = pts[0].x;
@@ -936,68 +991,209 @@ void draw_mini_3digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
     }
 }
 
-void ensure_lcd_static_backdrop(FaceMode mode, bool el_on) {
-    if (s_lcd_static_buf == nullptr) return;
-    if (s_lcd_static_valid && s_lcd_static_mode == mode && s_lcd_static_el == el_on) {
+constexpr float kBigDigitX[4] = {10.0f, 64.0f, 131.0f, 185.0f};
+constexpr float kBigDigitW = 47.0f;
+constexpr float kBigDigitH = 84.0f;
+constexpr float kBigDigitT = 9.0f;
+constexpr float kBigDigitY = 58.0f;
+
+constexpr float kSecDigitX[2] = {241.0f, 273.0f};
+constexpr float kSecDigitW = 27.0f;
+constexpr float kSecDigitH = 44.0f;
+constexpr float kSecDigitT = 5.0f;
+constexpr float kSecDigitY = kBigDigitY + kBigDigitH - kSecDigitH;
+
+void draw_row4_bar_range(uint16_t * buf, int from_block, int to_block, Rgb ink) {
+    for (int b = from_block; b <= to_block; ++b) {
+        const float bx = 10.0f + static_cast<float>(b) * 12.2f;
+        stroke_round_rect(buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+                          0.6f, 1.1f, ink);
+        fill_rect_aa(buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f,
+                     5.1f, 9.6f, ink);
+    }
+}
+
+void draw_big_colon(uint16_t * buf, bool colon_lit, Rgb ink, Rgb ghost) {
+    fill_rect_aa(buf, kLcdCanvasW, kLcdCanvasH, 117.0f, kBigDigitY + 20.0f, 8.0f, 8.0f,
+                 colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
+    fill_rect_aa(buf, kLcdCanvasW, kLcdCanvasH, 117.0f, kBigDigitY + 54.0f, 8.0f, 8.0f,
+                 colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
+}
+
+void restore_lcd_rect(int32_t px0, int32_t py0, int32_t pw, int32_t ph) {
+    if (s_lcd_buf == nullptr || s_lcd_static_buf == nullptr) return;
+    for (int32_t r = 0; r < ph; ++r) {
+        const int32_t off = (py0 + r) * kLcdCanvasW + px0;
+        memcpy(s_lcd_buf + off, s_lcd_static_buf + off,
+               static_cast<size_t>(pw) * sizeof(uint16_t));
+    }
+}
+
+int digit_cache_index(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch == '-') return 10;
+    if (ch == ' ') return 11;
+    return -1;
+}
+
+void build_digit_bank(uint16_t * bank, int32_t w, int32_t h, int32_t ox, int32_t oy,
+                      float dw, float dh, float seg_w, float outline_w,
+                      Rgb bg, Rgb ink, Rgb ghost) {
+    static constexpr char kChars[DigitSpriteCache::kGlyphCount] = {
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', ' '
+    };
+    const size_t glyph_pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+    fill_buf(bank, w, h * DigitSpriteCache::kGlyphCount, bg);
+    const float fx = static_cast<float>(-ox);
+    const float fy = static_cast<float>(-oy);
+    for (int g = 0; g < DigitSpriteCache::kGlyphCount; ++g) {
+        uint16_t * slot = bank + static_cast<size_t>(g) * glyph_pixels;
+        draw_7seg_digit(slot, w, h, fx, fy, dw, dh, seg_w,
+                        0x00, true, ink, ghost, outline_w);
+        draw_7seg_digit(slot, w, h, fx, fy, dw, dh, seg_w,
+                        seven_seg_mask_for_char(kChars[g]), false, ink, ghost, outline_w);
+    }
+}
+
+void ensure_digit_sprites(bool el_on) {
+    const int idx = el_on ? 1 : 0;
+    if (s_digit_sprites.built[idx]) return;
+    const Rgb bg = el_on ? kLcdBgEl : kLcdBgNormal;
+    const Rgb ink = el_on ? kLcdInkEl : kLcdInkNormal;
+    const Rgb ghost = el_on ? kLcdGhostEl : kLcdGhostNormal;
+
+    if (s_digit_sprites.big[idx] == nullptr) {
+        s_digit_sprites.big[idx] = alloc_rgb565_buffer(
+            DigitSpriteCache::kBigW,
+            DigitSpriteCache::kBigH * DigitSpriteCache::kGlyphCount);
+    }
+    if (s_digit_sprites.big[idx] != nullptr) {
+        build_digit_bank(s_digit_sprites.big[idx],
+                         DigitSpriteCache::kBigW, DigitSpriteCache::kBigH,
+                         DigitSpriteCache::kBigOx, DigitSpriteCache::kBigOy,
+                         kBigDigitW, kBigDigitH, kBigDigitT, 1.05f, bg, ink, ghost);
+    }
+
+    if (s_digit_sprites.sec[idx] == nullptr) {
+        s_digit_sprites.sec[idx] = alloc_rgb565_buffer(
+            DigitSpriteCache::kSecW,
+            DigitSpriteCache::kSecH * DigitSpriteCache::kGlyphCount);
+    }
+    if (s_digit_sprites.sec[idx] != nullptr) {
+        build_digit_bank(s_digit_sprites.sec[idx],
+                         DigitSpriteCache::kSecW, DigitSpriteCache::kSecH,
+                         DigitSpriteCache::kSecOx, DigitSpriteCache::kSecOy,
+                         kSecDigitW, kSecDigitH, kSecDigitT, 0.9f, bg, ink, ghost);
+    }
+    s_digit_sprites.built[idx] = true;
+}
+
+WATCH_HOT_FN void blit_lcd_sprite(int32_t dst_x, int32_t dst_y, const uint16_t * bank,
+                     int glyph_idx, int32_t w, int32_t h) {
+    const uint16_t * src = bank + static_cast<size_t>(glyph_idx) * w * h;
+    const size_t row_bytes = static_cast<size_t>(w) * sizeof(uint16_t);
+    for (int32_t r = 0; r < h; ++r) {
+        memcpy(s_lcd_buf + (dst_y + r) * kLcdCanvasW + dst_x,
+               src + r * w, row_bytes);
+    }
+}
+
+void draw_cached_big_digit(int slot, char ch, bool el_on, Rgb ink, Rgb ghost,
+                           bool restore_if_uncached, int32_t r_px0, int32_t r_pw) {
+    const int cache_idx = digit_cache_index(ch);
+    const uint16_t * bank = s_digit_sprites.big[el_on ? 1 : 0];
+    if (cache_idx >= 0 && bank != nullptr) {
+        blit_lcd_sprite(static_cast<int32_t>(kBigDigitX[slot]) + DigitSpriteCache::kBigOx,
+                        static_cast<int32_t>(kBigDigitY) + DigitSpriteCache::kBigOy,
+                        bank, cache_idx,
+                        DigitSpriteCache::kBigW, DigitSpriteCache::kBigH);
         return;
     }
+    if (restore_if_uncached) {
+        restore_lcd_rect(r_px0, 55, r_pw, 90);
+    }
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, kBigDigitX[slot],
+                    kBigDigitY, kBigDigitW, kBigDigitH, kBigDigitT,
+                    seven_seg_mask_for_char(ch), false, ink, ghost, 1.05f);
+}
+
+void draw_cached_sec_digit(int slot, char ch, bool el_on, Rgb ink, Rgb ghost,
+                           bool restore_if_uncached, int32_t r_px0, int32_t r_pw) {
+    const int cache_idx = digit_cache_index(ch);
+    const uint16_t * bank = s_digit_sprites.sec[el_on ? 1 : 0];
+    if (cache_idx >= 0 && bank != nullptr) {
+        blit_lcd_sprite(static_cast<int32_t>(kSecDigitX[slot]) + DigitSpriteCache::kSecOx,
+                        static_cast<int32_t>(kSecDigitY) + DigitSpriteCache::kSecOy,
+                        bank, cache_idx,
+                        DigitSpriteCache::kSecW, DigitSpriteCache::kSecH);
+        return;
+    }
+    if (restore_if_uncached) {
+        restore_lcd_rect(r_px0, 95, r_pw, 50);
+    }
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, kSecDigitX[slot],
+                    kSecDigitY, kSecDigitW, kSecDigitH, kSecDigitT,
+                    seven_seg_mask_for_char(ch), false, ink, ghost, 0.9f);
+}
+
+void render_lcd_static_backdrop(uint16_t * dst, uint8_t kind, bool el_on) {
     const Rgb bg = el_on ? kLcdBgEl : kLcdBgNormal;
     const Rgb ink = el_on ? kLcdInkEl : kLcdInkNormal;
     const Rgb ghost = el_on ? kLcdGhostEl : kLcdGhostNormal;
     const Rgb bev_dark = el_on ? kLcdBevelElDark : kLcdBevelDark;
     const Rgb bev_light = el_on ? kLcdBevelElLight : kLcdBevelLight;
 
-    fill_buf(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, bg);
-    fill_rect_aa(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 0.0f, 0.0f,
+    fill_buf(dst, kLcdCanvasW, kLcdCanvasH, bg);
+    fill_rect_aa(dst, kLcdCanvasW, kLcdCanvasH, 0.0f, 0.0f,
                  static_cast<float>(kLcdCanvasW), 3.0f, bev_dark, 0.45f);
-    fill_rect_aa(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 0.0f,
+    fill_rect_aa(dst, kLcdCanvasW, kLcdCanvasH, 0.0f,
                  static_cast<float>(kLcdCanvasH - 3), static_cast<float>(kLcdCanvasW),
                  3.0f, bev_light, 0.55f);
 
-    if (mode == FaceMode::System) {
-        draw_capsule_line(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 56.0f, 300.0f, 56.0f,
+    if (kind == 0U) {
+        draw_capsule_line(dst, kLcdCanvasW, kLcdCanvasH, 12.0f, 56.0f, 300.0f, 56.0f,
                           1.6f, ink, 0.55f);
     } else {
-        if (mode == FaceMode::Clock) {
-            draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 58.0f, 10.0f, 12.0f, 40.0f, 3.2f,
+        if (kind == 1U) {
+            draw_7seg_digit(dst, kLcdCanvasW, kLcdCanvasH, 58.0f, 10.0f, 12.0f, 40.0f, 3.2f,
                             0x00, true, ink, ghost, 0.65f);
         }
-        const float big_w = 47.0f;
-        const float big_h = 84.0f;
-        const float big_t = 9.0f;
-        const float big_y = 58.0f;
-        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, big_y, big_w, big_h, big_t,
-                        0x00, true, ink, ghost, 1.05f);
-        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 64.0f, big_y, big_w, big_h, big_t,
-                        0x00, true, ink, ghost, 1.05f);
-        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 131.0f, big_y, big_w, big_h, big_t,
-                        0x00, true, ink, ghost, 1.05f);
-        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 185.0f, big_y, big_w, big_h, big_t,
-                        0x00, true, ink, ghost, 1.05f);
-
-        const float sec_w = 27.0f;
-        const float sec_h = 44.0f;
-        const float sec_t = 5.0f;
-        const float sec_y = big_y + big_h - sec_h;
-        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
-                        0x00, true, ink, ghost, 0.9f);
-        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
-                        0x00, true, ink, ghost, 0.9f);
+        for (int i = 0; i < 4; ++i) {
+            draw_7seg_digit(dst, kLcdCanvasW, kLcdCanvasH, kBigDigitX[i],
+                            kBigDigitY, kBigDigitW, kBigDigitH, kBigDigitT,
+                            0x00, true, ink, ghost, 1.05f);
+        }
+        for (int i = 0; i < 2; ++i) {
+            draw_7seg_digit(dst, kLcdCanvasW, kLcdCanvasH, kSecDigitX[i],
+                            kSecDigitY, kSecDigitW, kSecDigitH, kSecDigitT,
+                            0x00, true, ink, ghost, 0.9f);
+        }
     }
 
     for (int b = 0; b < 24; ++b) {
         const float bx = 10.0f + static_cast<float>(b) * 12.2f;
-        stroke_round_rect(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+        stroke_round_rect(dst, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
                           0.6f, 1.1f, ghost);
     }
-
-    s_lcd_static_valid = true;
-    s_lcd_static_mode = mode;
-    s_lcd_static_el = el_on;
 }
 
-// Returns: 0=nothing changed, 1=full LCD dirty, 2=only inline sec/cs rect dirty.
-int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
+void ensure_lcd_static_backdrop(FaceMode mode, bool el_on) {
+    const uint8_t kind = lcd_static_kind(mode);
+    const int el_idx = el_on ? 1 : 0;
+    if (s_lcd_static_pool[kind][el_idx] == nullptr) {
+        uint16_t * target = alloc_rgb565_buffer(kLcdCanvasW, kLcdCanvasH);
+        if (target == nullptr) {
+            s_lcd_static_buf = nullptr;
+            return;
+        }
+        render_lcd_static_backdrop(target, kind, el_on);
+        s_lcd_static_pool[kind][el_idx] = target;
+    }
+    s_lcd_static_buf = s_lcd_static_pool[kind][el_idx];
+}
+
+// Returns: 0=nothing changed, 1=full LCD dirty, 2=only partial dirty rects changed.
+int draw_lcd_canvas(const State & state, PartialRectList * partials) {
     if (s_lcd_buf == nullptr) return 0;
     if (state.aod_active) {
         s_prev_lcd.valid = false;
@@ -1037,6 +1233,7 @@ int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
     }
 
     ensure_lcd_static_backdrop(s_mode, s_el_on);
+    ensure_digit_sprites(s_el_on);
 
     const Rgb bg = s_el_on ? kLcdBgEl : kLcdBgNormal;
     const Rgb ink = s_el_on ? kLcdInkEl : kLcdInkNormal;
@@ -1144,6 +1341,13 @@ int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
         mix_u32(static_cast<uint32_t>(state.weather.hourly[i].precip_prob));
     }
 
+    uint16_t timer_end_min = 0U;
+    if (s_mode == FaceMode::Timer && state.time_valid) {
+        const uint32_t rem_min = (state.timer_remaining_ms + 59999U) / 60000U;
+        timer_end_min = static_cast<uint16_t>(
+            (static_cast<uint32_t>(state.hour) * 60U + state.minute + rem_min) % 1440U);
+    }
+
     LcdFastKey next{};
     next.valid = true;
     next.mode = s_mode;
@@ -1174,6 +1378,7 @@ int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
     next.lap_ms = (state.lap_count > 0U && state.lap_view < state.lap_count)
                       ? state.laps_ms[state.lap_view]
                       : 0U;
+    next.timer_end_min = timer_end_min;
     next.bar_lit = bar_active;
     next.bar_blocks = active_blocks;
     memcpy(next.big, big_chars, 4);
@@ -1199,38 +1404,93 @@ int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
         next.timer_fin == s_prev_lcd.timer_fin && next.timer_preset == s_prev_lcd.timer_preset &&
         next.lap_count == s_prev_lcd.lap_count && next.lap_view == s_prev_lcd.lap_view &&
         next.lap_ms == s_prev_lcd.lap_ms &&
-        next.bar_lit == s_prev_lcd.bar_lit && next.bar_blocks == s_prev_lcd.bar_blocks &&
-        next.colon == s_prev_lcd.colon && next.wx_key == s_prev_lcd.wx_key &&
-        memcmp(next.big, s_prev_lcd.big, 4) == 0;
+        next.timer_end_min == s_prev_lcd.timer_end_min &&
+        next.wx_key == s_prev_lcd.wx_key;
 
     if (static_ok) {
-        if (next.sec[0] == s_prev_lcd.sec[0] && next.sec[1] == s_prev_lcd.sec[1]) {
+        const bool big_changed[4] = {
+            next.big[0] != s_prev_lcd.big[0],
+            next.big[1] != s_prev_lcd.big[1],
+            next.big[2] != s_prev_lcd.big[2],
+            next.big[3] != s_prev_lcd.big[3],
+        };
+        const bool any_big = big_changed[0] || big_changed[1] || big_changed[2] || big_changed[3];
+        const bool colon_changed = (next.colon != s_prev_lcd.colon);
+        const bool sec0_changed = (next.sec[0] != s_prev_lcd.sec[0]);
+        const bool sec1_changed = (next.sec[1] != s_prev_lcd.sec[1]);
+        const bool bar_changed =
+            (next.bar_lit != s_prev_lcd.bar_lit) || (next.bar_blocks != s_prev_lcd.bar_blocks);
+
+        if (!any_big && !colon_changed && !sec0_changed && !sec1_changed && !bar_changed) {
             return 0;
         }
-        // Fast patch ONLY inline sec/cs zone (66x50 px = 6.6 KB, even CO5300 coords).
-        constexpr int32_t px0 = 238;
-        constexpr int32_t py0 = 95;
-        constexpr int32_t pw = 66;
-        constexpr int32_t ph = 50;
-        for (int32_t r = 0; r < ph; ++r) {
-            const int32_t off = (py0 + r) * kLcdCanvasW + px0;
-            memcpy(s_lcd_buf + off, s_lcd_static_buf + off, static_cast<size_t>(pw) * sizeof(uint16_t));
+
+        if (partials != nullptr) partials->count = 0;
+
+        static constexpr int32_t kBigPx0[4] = {8, 62, 128, 182};
+        static constexpr int32_t kBigPw[4] = {52, 52, 54, 52};
+        for (int i = 0; i < 4; ++i) {
+            if (!big_changed[i]) continue;
+            draw_cached_big_digit(i, big_chars[i], s_el_on, ink, ghost,
+                                  true, kBigPx0[i], kBigPw[i]);
+            if (partials != nullptr) {
+                partials->add_local(kBigPx0[i], 55, kBigPw[i], 90);
+            }
         }
-        const float sec_w = 27.0f;
-        const float sec_h = 44.0f;
-        const float sec_t = 5.0f;
-        const float sec_y = 58.0f + 84.0f - sec_h;
-        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
-                        seven_seg_mask_for_char(sec_chars[0]), false, ink, ghost, 0.9f);
-        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
-                        seven_seg_mask_for_char(sec_chars[1]), false, ink, ghost, 0.9f);
+
+        if (colon_changed) {
+            restore_lcd_rect(116, 77, 12, 46);
+            draw_big_colon(s_lcd_buf, colon_lit, ink, ghost);
+            if (partials != nullptr) {
+                partials->add_local(116, 77, 12, 46);
+            }
+        }
+
+        if (sec0_changed || sec1_changed) {
+            if (sec0_changed && sec1_changed) {
+                draw_cached_sec_digit(0, sec_chars[0], s_el_on, ink, ghost, true, 238, 32);
+                draw_cached_sec_digit(1, sec_chars[1], s_el_on, ink, ghost, true, 270, 34);
+                if (partials != nullptr) {
+                    partials->add_local(238, 95, 66, 50);
+                }
+            } else {
+                const int d = sec0_changed ? 0 : 1;
+                const int32_t px0 = (d == 0) ? 238 : 270;
+                const int32_t pw = (d == 0) ? 32 : 34;
+                draw_cached_sec_digit(d, sec_chars[d], s_el_on, ink, ghost, true, px0, pw);
+                if (partials != nullptr) {
+                    partials->add_local(px0, 95, pw, 50);
+                }
+            }
+        }
+
+        if (bar_changed) {
+            if (next.bar_lit &&
+                (!s_prev_lcd.bar_lit || next.bar_blocks > s_prev_lcd.bar_blocks)) {
+                const int first_b =
+                    s_prev_lcd.bar_lit ? (static_cast<int>(s_prev_lcd.bar_blocks) + 1) : 0;
+                const float bx0 = 10.0f + static_cast<float>(first_b) * 12.2f;
+                const float bx1 = 10.0f + static_cast<float>(next.bar_blocks) * 12.2f + 9.5f;
+                int32_t px0 = static_cast<int32_t>(floorf(bx0 - 2.0f)) & ~1;
+                if (px0 < 8) px0 = 8;
+                int32_t px1 = static_cast<int32_t>(ceilf(bx1 + 2.0f)) | 1;
+                if (px1 > 303) px1 = 303;
+                draw_row4_bar_range(s_lcd_buf, first_b, static_cast<int>(next.bar_blocks), ink);
+                if (partials != nullptr) {
+                    partials->add_local(px0, 201, px1 - px0 + 1, 20);
+                }
+            } else {
+                restore_lcd_rect(8, 201, 296, 20);
+                if (next.bar_lit) {
+                    draw_row4_bar_range(s_lcd_buf, 0, static_cast<int>(next.bar_blocks), ink);
+                }
+                if (partials != nullptr) {
+                    partials->add_local(8, 201, 296, 20);
+                }
+            }
+        }
+
         s_prev_lcd = next;
-        if (partial_screen_area != nullptr) {
-            partial_screen_area->x1 = kLcdCanvasX + px0;
-            partial_screen_area->y1 = kLcdCanvasY + py0;
-            partial_screen_area->x2 = kLcdCanvasX + px0 + pw - 1;
-            partial_screen_area->y2 = kLcdCanvasY + py0 + ph - 1;
-        }
         return 2;
     }
 
@@ -1331,34 +1591,14 @@ int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
         draw_lcd_alarm_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 249.0f, 78.0f, ink);
     }
 
-    // 2. Main Hero Beveled Display (active lit segments only; ghost wireframes pre-baked).
-    const float big_w = 47.0f;
-    const float big_h = 84.0f;
-    const float big_t = 9.0f;
-    const float big_y = 58.0f;
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[0]), false, ink, ghost, 1.05f);
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 64.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[1]), false, ink, ghost, 1.05f);
-
-    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 117.0f, big_y + 20.0f, 8.0f, 8.0f,
-                 colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
-    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 117.0f, big_y + 54.0f, 8.0f, 8.0f,
-                 colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
-
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 131.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[2]), false, ink, ghost, 1.05f);
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 185.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[3]), false, ink, ghost, 1.05f);
-
-    const float sec_w = 27.0f;
-    const float sec_h = 44.0f;
-    const float sec_t = 5.0f;
-    const float sec_y = big_y + big_h - sec_h;
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
-                    seven_seg_mask_for_char(sec_chars[0]), false, ink, ghost, 0.9f);
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
-                    seven_seg_mask_for_char(sec_chars[1]), false, ink, ghost, 0.9f);
+    // 2. Main Hero Beveled Display (active lit segments via pre-baked PSRAM digit sprites).
+    for (int i = 0; i < 4; ++i) {
+        draw_cached_big_digit(i, big_chars[i], s_el_on, ink, ghost, false, 0, 0);
+    }
+    draw_big_colon(s_lcd_buf, colon_lit, ink, ghost);
+    for (int i = 0; i < 2; ++i) {
+        draw_cached_sec_digit(i, sec_chars[i], s_el_on, ink, ghost, false, 0, 0);
+    }
 
     // 3. Row 3 — Lower 3-column authentic telemetry.
     const float row3_y = 156.0f;
@@ -1428,13 +1668,7 @@ int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
 
     // 4. Row 4 — Draw ONLY active lit blocks (empty outlines pre-baked).
     if (bar_active) {
-        for (int b = 0; b <= active_blocks; ++b) {
-            const float bx = 10.0f + static_cast<float>(b) * 12.2f;
-            stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
-                              0.6f, 1.1f, ink);
-            fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f,
-                         5.1f, 9.6f, ink);
-        }
+        draw_row4_bar_range(s_lcd_buf, 0, static_cast<int>(active_blocks), ink);
     }
     s_prev_lcd = next;
     return 1;
@@ -1676,61 +1910,124 @@ void on_face_clicked(lv_event_t *) {
     toggle_el_backlight();
 }
 
+bool s_prev_aod_ui = false;
+
+void set_label_text_if_changed(lv_obj_t * label, const char * text) {
+    if (label == nullptr || text == nullptr) return;
+    const char * cur = lv_label_get_text(label);
+    if (cur != nullptr && strcmp(cur, text) == 0) return;
+    lv_label_set_text(label, text);
+}
+
+uint32_t compute_outer_ui_sig(const State & st) {
+    uint32_t h = 2166136261u;
+    const auto mix = [&h](uint32_t v) {
+        h ^= v;
+        h *= 16777619u;
+    };
+    mix(static_cast<uint32_t>(s_mode));
+    mix(static_cast<uint32_t>(s_el_on));
+    mix(static_cast<uint32_t>(s_forecast_page));
+    mix(static_cast<uint32_t>(st.safe_mode));
+    mix(static_cast<uint32_t>(st.wifi_connected));
+    mix(static_cast<uint32_t>(st.wifi_rssi));
+    mix(static_cast<uint32_t>(st.bluetooth_enabled));
+    mix(static_cast<uint32_t>(st.imu_available));
+    mix(static_cast<uint32_t>(st.step_count));
+    mix(static_cast<uint32_t>(st.day));
+    mix(static_cast<uint32_t>(st.month));
+    mix(static_cast<uint32_t>(st.hour));
+    mix(static_cast<uint32_t>(st.weather.sun_times_valid));
+    mix(static_cast<uint32_t>(st.weather.sunrise_minute));
+    mix(static_cast<uint32_t>(st.weather.current_valid));
+    mix(static_cast<uint32_t>(st.weather.weather_code));
+    mix(static_cast<uint32_t>(lroundf(st.weather.temperature_c)));
+    for (int i = 0; i < 3; ++i) {
+        mix(static_cast<uint32_t>(st.weather.hourly[i].valid));
+        mix(static_cast<uint32_t>(st.weather.hourly[i].weather_code));
+        mix(static_cast<uint32_t>(st.weather.hourly[i].hour));
+        mix(static_cast<uint32_t>(lroundf(st.weather.hourly[i].temperature_c)));
+    }
+    for (size_t i = 0; i < sizeof(st.city) && st.city[i] != '\0'; ++i) {
+        mix(static_cast<uint8_t>(st.city[i]));
+    }
+    return h;
+}
+
+void set_outer_chrome_hidden(bool hidden) {
+    lv_obj_set_hidden(s_chrome_canvas, hidden);
+    lv_obj_set_hidden(s_left_wing_canvas, hidden);
+    lv_obj_set_hidden(s_right_wing_canvas, hidden);
+    lv_obj_set_hidden(s_weather_canvas, hidden);
+    lv_obj_set_hidden(s_casio_top_label, hidden);
+    lv_obj_set_hidden(s_mode_top_label, hidden);
+    lv_obj_set_hidden(s_brand_right_label, hidden);
+    lv_obj_set_hidden(s_left_wing_label, hidden);
+    lv_obj_set_hidden(s_right_wing_label, hidden);
+    lv_obj_set_hidden(s_bottom_left_label, hidden);
+    lv_obj_set_hidden(s_bottom_right_label, hidden);
+    lv_obj_set_hidden(s_temp_pill_label, hidden);
+}
+
 void refresh_ui() {
     if (s_root == nullptr) return;
     const State & st = s_last_state;
 
     // 0. Handle AMOLED Always-On Display (AOD) dim screen gating first.
     const bool aod = st.aod_active;
-    lv_obj_set_hidden(s_chrome_canvas, aod);
-    lv_obj_set_hidden(s_left_wing_canvas, aod);
-    lv_obj_set_hidden(s_right_wing_canvas, aod);
-    lv_obj_set_hidden(s_weather_canvas, aod);
-    lv_obj_set_hidden(s_casio_top_label, aod);
-    lv_obj_set_hidden(s_mode_top_label, aod);
-    lv_obj_set_hidden(s_brand_right_label, aod);
-    lv_obj_set_hidden(s_left_wing_label, aod);
-    lv_obj_set_hidden(s_right_wing_label, aod);
-    lv_obj_set_hidden(s_bottom_left_label, aod);
-    lv_obj_set_hidden(s_bottom_right_label, aod);
-    lv_obj_set_hidden(s_temp_pill_label, aod);
-
     if (aod) {
-        lv_obj_set_hidden(s_el_ring, true);
-        lv_obj_set_hidden(s_sys_group, true);
-        lv_obj_set_hidden(s_lcd_badge_label, true);
-        lv_obj_set_hidden(s_lcd_el_label, true);
-        lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
-        lv_obj_set_hidden(s_lcd_col1_tag, true);
-        lv_obj_set_hidden(s_lcd_col2_tag, true);
-        lv_obj_set_hidden(s_lcd_col3_tag, true);
-        lv_area_t dummy{};
+        if (!s_prev_aod_ui || !s_outer_sig_valid) {
+            set_outer_chrome_hidden(true);
+            lv_obj_set_hidden(s_el_ring, true);
+            lv_obj_set_hidden(s_sys_group, true);
+            lv_obj_set_hidden(s_lcd_badge_label, true);
+            lv_obj_set_hidden(s_lcd_el_label, true);
+            lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
+            lv_obj_set_hidden(s_lcd_col1_tag, true);
+            lv_obj_set_hidden(s_lcd_col2_tag, true);
+            lv_obj_set_hidden(s_lcd_col3_tag, true);
+            s_prev_aod_ui = true;
+            s_outer_sig_valid = false;
+        }
+        PartialRectList dummy{};
         draw_lcd_canvas(st, &dummy);
         lv_obj_invalidate(s_lcd_canvas);
         return;
     }
+    if (s_prev_aod_ui || !s_outer_sig_valid) {
+        set_outer_chrome_hidden(false);
+        s_prev_aod_ui = false;
+    }
 
-    // 1. Update EL aura outline around the LCD bezel.
-    lv_obj_set_hidden(s_el_ring, !s_el_on);
-    lv_obj_set_hidden(s_lcd_el_label, false);
-
-    // 2. Redraw LCD (fast partial sub-area patch when only seconds/centiseconds change).
-    lv_area_t partial_area{};
+    // 1. Redraw LCD (fast partial sub-area patch when only digits or bar change).
+    PartialRectList partials{};
 #if STOPWATCH_BENCH
     const int64_t draw_t0 = esp_timer_get_time();
 #endif
-    const int lcd_dirty = draw_lcd_canvas(st, &partial_area);
+    const int lcd_dirty = draw_lcd_canvas(st, &partials);
 #if STOPWATCH_BENCH
     watch::bench::record_draw(
         static_cast<uint32_t>(esp_timer_get_time() - draw_t0), lcd_dirty);
 #endif
     if (lcd_dirty == 2) {
-        lv_obj_invalidate_area(s_lcd_canvas, &partial_area);
-        return;
-    }
-    if (lcd_dirty == 1) {
+        for (int i = 0; i < partials.count; ++i) {
+            lv_obj_invalidate_area(s_lcd_canvas, &partials.rects[i]);
+        }
+    } else if (lcd_dirty == 1) {
         lv_obj_invalidate(s_lcd_canvas);
     }
+
+    const uint32_t outer_sig = compute_outer_ui_sig(st);
+    const bool outer_same = (s_outer_sig_valid && outer_sig == s_prev_outer_sig);
+    if (outer_same && lcd_dirty != 1) {
+        return;
+    }
+    s_prev_outer_sig = outer_sig;
+    s_outer_sig_valid = true;
+
+    // 2. Update EL aura outline around the LCD bezel.
+    lv_obj_set_hidden(s_el_ring, !s_el_on);
+    lv_obj_set_hidden(s_lcd_el_label, false);
 
     if (!s_wings_cached || s_cached_wing_wifi != st.wifi_connected ||
         s_cached_wing_bt != st.bluetooth_enabled) {
@@ -1764,16 +2061,21 @@ void refresh_ui() {
     }
 
     // 3. Dynamic city label, wing readouts & surrounding mode cues.
-    lv_label_set_text(s_brand_right_label, st.city[0] != '\0' ? st.city : "ZURICH");
+    set_label_text_if_changed(s_brand_right_label, st.city[0] != '\0' ? st.city : "ZURICH");
 
     if (st.wifi_connected) {
         char rssi_buf[12];
         snprintf(rssi_buf, sizeof(rssi_buf), "%d", static_cast<int>(st.wifi_rssi));
-        lv_label_set_text(s_left_wing_label, rssi_buf);
-        lv_obj_set_style_text_color(s_left_wing_label, lv_color_hex(0x6D9DF2), LV_PART_MAIN);
+        set_label_text_if_changed(s_left_wing_label, rssi_buf);
     } else {
-        lv_label_set_text(s_left_wing_label, "--");
-        lv_obj_set_style_text_color(s_left_wing_label, lv_color_hex(0x647082), LV_PART_MAIN);
+        set_label_text_if_changed(s_left_wing_label, "--");
+    }
+    if (!s_style_cache.valid || s_style_cache.left_wifi != st.wifi_connected) {
+        s_style_cache.left_wifi = st.wifi_connected;
+        lv_obj_set_style_text_color(
+            s_left_wing_label,
+            lv_color_hex(st.wifi_connected ? 0x6D9DF2 : 0x647082),
+            LV_PART_MAIN);
     }
 
     if (st.imu_available) {
@@ -1785,63 +2087,73 @@ void refresh_ui() {
             snprintf(step_buf, sizeof(step_buf), "%lu",
                      static_cast<unsigned long>(st.step_count));
         }
-        lv_label_set_text(s_right_wing_label, step_buf);
-        lv_obj_set_style_text_color(s_right_wing_label, lv_color_hex(0x88AEE8), LV_PART_MAIN);
+        set_label_text_if_changed(s_right_wing_label, step_buf);
     } else {
-        lv_label_set_text(s_right_wing_label, st.bluetooth_enabled ? "BLE" : "OFF");
-        lv_obj_set_style_text_color(s_right_wing_label, lv_color_hex(0x647082), LV_PART_MAIN);
+        set_label_text_if_changed(s_right_wing_label, st.bluetooth_enabled ? "BLE" : "OFF");
+    }
+    if (!s_style_cache.valid || s_style_cache.right_imu != st.imu_available) {
+        s_style_cache.right_imu = st.imu_available;
+        lv_obj_set_style_text_color(
+            s_right_wing_label,
+            lv_color_hex(st.imu_available ? 0x88AEE8 : 0x647082),
+            LV_PART_MAIN);
     }
 
     if (s_mode == FaceMode::Clock) {
-        lv_label_set_text(s_mode_top_label, st.safe_mode ? "SAFE" : "MODE");
-        lv_label_set_text(s_bottom_left_label, "LIGHT");
-        lv_label_set_text(s_bottom_right_label, "FORECAST");
+        set_label_text_if_changed(s_mode_top_label, st.safe_mode ? "SAFE" : "MODE");
+        set_label_text_if_changed(s_bottom_left_label, "LIGHT");
+        set_label_text_if_changed(s_bottom_right_label, "FORECAST");
     } else if (s_mode == FaceMode::Alarm) {
-        lv_label_set_text(s_mode_top_label, "ALARM");
-        lv_label_set_text(s_bottom_left_label, "LIGHT");
-        lv_label_set_text(s_bottom_right_label,
-                          st.alarm_ringing ? "STOP" : (st.alarm_enabled ? "ARMED" : "OFF"));
+        set_label_text_if_changed(s_mode_top_label, "ALARM");
+        set_label_text_if_changed(s_bottom_left_label, "LIGHT");
+        set_label_text_if_changed(s_bottom_right_label,
+                                  st.alarm_ringing ? "STOP" : (st.alarm_enabled ? "ARMED" : "OFF"));
     } else if (s_mode == FaceMode::Stopwatch) {
-        lv_label_set_text(s_mode_top_label, "CHRONO");
-        lv_label_set_text(s_bottom_left_label, "LIGHT");
-        lv_label_set_text(s_bottom_right_label,
-                          st.stopwatch_running ? "PAUSE" : (st.lap_count > 0 ? "RUN/LAP" : "START"));
+        set_label_text_if_changed(s_mode_top_label, "CHRONO");
+        set_label_text_if_changed(s_bottom_left_label, "LIGHT");
+        set_label_text_if_changed(s_bottom_right_label,
+                                  st.stopwatch_running ? "PAUSE" : (st.lap_count > 0 ? "RUN/LAP" : "START"));
     } else if (s_mode == FaceMode::Timer) {
-        lv_label_set_text(s_mode_top_label, "TIMER");
-        lv_label_set_text(s_bottom_left_label, "LIGHT");
-        lv_label_set_text(s_bottom_right_label,
-                          st.timer_finished ? "CLEAR" : (st.timer_running ? "PAUSE" : "START"));
+        set_label_text_if_changed(s_mode_top_label, "TIMER");
+        set_label_text_if_changed(s_bottom_left_label, "LIGHT");
+        set_label_text_if_changed(s_bottom_right_label,
+                                  st.timer_finished ? "CLEAR" : (st.timer_running ? "PAUSE" : "START"));
     } else {
-        lv_label_set_text(s_mode_top_label, "SYSTEM");
-        lv_label_set_text(s_bottom_left_label, "LIGHT");
+        set_label_text_if_changed(s_mode_top_label, "SYSTEM");
+        set_label_text_if_changed(s_bottom_left_label, "LIGHT");
         static const char * kSysBtn[3] = {"PAGE 1/3", "LOGS 2/3", "PORT 3/3"};
-        lv_label_set_text(s_bottom_right_label, kSysBtn[st.sys_subpage % 3U]);
+        set_label_text_if_changed(s_bottom_right_label, kSysBtn[st.sys_subpage % 3U]);
     }
 
     // 4. LCD micro-annotations (switched cleanly for all modes + EL color).
     const lv_color_t lcd_ink = lv_color_hex(s_el_on ? 0x061A22 : 0x181E24);
-    lv_obj_set_style_text_color(s_lcd_badge_label, lcd_ink, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_lcd_el_label, lcd_ink, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_lcd_humidity_pct_label, lcd_ink, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_lcd_col1_tag, lcd_ink, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_lcd_col2_tag, lcd_ink, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_lcd_col3_tag, lcd_ink, LV_PART_MAIN);
+    if (!s_style_cache.valid || s_style_cache.el != s_el_on) {
+        lv_obj_set_style_text_color(s_lcd_badge_label, lcd_ink, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_lcd_el_label, lcd_ink, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_lcd_humidity_pct_label, lcd_ink, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_lcd_col1_tag, lcd_ink, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_lcd_col2_tag, lcd_ink, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_lcd_col3_tag, lcd_ink, LV_PART_MAIN);
+        for (int i = 0; i < 5; ++i) {
+            lv_obj_set_style_text_color(s_sys_lines[i], lcd_ink, LV_PART_MAIN);
+        }
+    }
 
     if (st.segment_test_active) {
-        lv_label_set_text(s_lcd_el_label, "TEST");
+        set_label_text_if_changed(s_lcd_el_label, "TEST");
     } else if ((s_mode == FaceMode::Timer && st.timer_finished) ||
                (s_mode == FaceMode::Alarm && st.alarm_ringing)) {
-        lv_label_set_text(s_lcd_el_label, "RING!");
+        set_label_text_if_changed(s_lcd_el_label, "RING!");
     } else if (s_mode == FaceMode::Stopwatch && !s_el_on && st.lap_count > 0U) {
         char lap_badge[12];
         snprintf(lap_badge, sizeof(lap_badge), "L%u/%u",
                  static_cast<unsigned>(st.lap_view + 1U),
                  static_cast<unsigned>(st.lap_count));
-        lv_label_set_text(s_lcd_el_label, lap_badge);
+        set_label_text_if_changed(s_lcd_el_label, lap_badge);
     } else if (s_el_on) {
-        lv_label_set_text(s_lcd_el_label, "EL");
+        set_label_text_if_changed(s_lcd_el_label, "EL");
     } else {
-        lv_label_set_text(s_lcd_el_label, "");
+        set_label_text_if_changed(s_lcd_el_label, "");
     }
 
     if (s_mode == FaceMode::System) {
@@ -1903,8 +2215,7 @@ void refresh_ui() {
             snprintf(lines[4], sizeof(lines[4]), "HTML HUB: USB COM OR WI-FI");
         }
         for (int i = 0; i < 5; ++i) {
-            lv_label_set_text(s_sys_lines[i], lines[i]);
-            lv_obj_set_style_text_color(s_sys_lines[i], lcd_ink, LV_PART_MAIN);
+            set_label_text_if_changed(s_sys_lines[i], lines[i]);
         }
     } else {
         lv_obj_set_hidden(s_sys_group, true);
@@ -1913,14 +2224,21 @@ void refresh_ui() {
         lv_obj_set_hidden(s_lcd_col2_tag, false);
         lv_obj_set_hidden(s_lcd_col3_tag, false);
 
+        const bool want_small_badge = (s_mode != FaceMode::Clock);
+        if (!s_style_cache.valid || s_style_cache.badge_small != want_small_badge) {
+            s_style_cache.badge_small = want_small_badge;
+            lv_obj_set_style_text_font(
+                s_lcd_badge_label,
+                want_small_badge ? &lv_font_montserrat_12 : &lv_font_montserrat_14,
+                LV_PART_MAIN);
+        }
+
         if (s_mode == FaceMode::Stopwatch) {
             lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
-            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
-            lv_label_set_text(s_lcd_badge_label,
-                              st.stopwatch_running ? "STW RUN" : "STW PAU");
+            set_label_text_if_changed(s_lcd_badge_label,
+                                      st.stopwatch_running ? "STW RUN" : "STW PAU");
         } else if (s_mode == FaceMode::Timer) {
             lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
-            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
             const unsigned pm = static_cast<unsigned>(
                 kTimerPresetSeconds[st.timer_preset_idx < kTimerPresetCount ? st.timer_preset_idx : 3U] / 60U);
             char tbadge[12];
@@ -1929,18 +2247,16 @@ void refresh_ui() {
             } else {
                 snprintf(tbadge, sizeof(tbadge), "TMR %uM", pm);
             }
-            lv_label_set_text(s_lcd_badge_label, tbadge);
+            set_label_text_if_changed(s_lcd_badge_label, tbadge);
         } else if (s_mode == FaceMode::Alarm) {
             lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
-            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
-            lv_label_set_text(s_lcd_badge_label,
-                              st.alarm_ringing ? "WAKE!" : (st.alarm_enabled ? "ALM ON" : "ALM OFF"));
+            set_label_text_if_changed(s_lcd_badge_label,
+                                      st.alarm_ringing ? "WAKE!" : (st.alarm_enabled ? "ALM ON" : "ALM OFF"));
         } else {
             lv_obj_set_hidden(s_lcd_humidity_pct_label, false);
-            lv_label_set_text(s_lcd_humidity_pct_label,
-                              (s_forecast_page >= 1) ? "%RN" : "%RH");
-            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_14, LV_PART_MAIN);
-            lv_label_set_text(s_lcd_badge_label, st.segment_test_active ? "888" : "24H");
+            set_label_text_if_changed(s_lcd_humidity_pct_label,
+                                      (s_forecast_page >= 1) ? "%RN" : "%RH");
+            set_label_text_if_changed(s_lcd_badge_label, st.segment_test_active ? "888" : "24H");
         }
 
         if (s_mode == FaceMode::Stopwatch && st.lap_count > 0U) {
@@ -1948,26 +2264,26 @@ void refresh_ui() {
             snprintf(ltag, sizeof(ltag), "LAP %u/%u",
                      static_cast<unsigned>(st.lap_view + 1U),
                      static_cast<unsigned>(st.lap_count));
-            lv_label_set_text(s_lcd_col1_tag, ltag);
-            lv_label_set_text(s_lcd_col2_tag, ".CS");
+            set_label_text_if_changed(s_lcd_col1_tag, ltag);
+            set_label_text_if_changed(s_lcd_col2_tag, ".CS");
         } else if (s_mode == FaceMode::Timer) {
-            lv_label_set_text(s_lcd_col1_tag, "END");
-            lv_label_set_text(s_lcd_col2_tag, "PRESET");
+            set_label_text_if_changed(s_lcd_col1_tag, "END");
+            set_label_text_if_changed(s_lcd_col2_tag, "PRESET");
         } else if (s_mode == FaceMode::Alarm) {
-            lv_label_set_text(s_lcd_col1_tag, "IN");
-            lv_label_set_text(s_lcd_col2_tag, st.quiet_hours ? "QT ON" : "QT OFF");
+            set_label_text_if_changed(s_lcd_col1_tag, "IN");
+            set_label_text_if_changed(s_lcd_col2_tag, st.quiet_hours ? "QT ON" : "QT OFF");
         } else {
-            lv_label_set_text(s_lcd_col1_tag, "RISE");
-            lv_label_set_text(s_lcd_col2_tag, "SET");
+            set_label_text_if_changed(s_lcd_col1_tag, "RISE");
+            set_label_text_if_changed(s_lcd_col2_tag, "SET");
         }
 
         if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
             st.weather.hourly[s_forecast_page - 1].valid) {
             static const char * kRainTags[3] = {"+3H %", "+6H %", "+12H%"};
-            lv_label_set_text(s_lcd_col3_tag, kRainTags[s_forecast_page - 1]);
+            set_label_text_if_changed(s_lcd_col3_tag, kRainTags[s_forecast_page - 1]);
         } else {
-            lv_label_set_text(s_lcd_col3_tag,
-                              (!st.weather.wind_valid && st.weather.precip_valid) ? "RAIN%" : "KM/H");
+            set_label_text_if_changed(s_lcd_col3_tag,
+                                      (!st.weather.wind_valid && st.weather.precip_valid) ? "RAIN%" : "KM/H");
         }
     }
 
@@ -1988,11 +2304,17 @@ void refresh_ui() {
         snprintf(pill_text, sizeof(pill_text), "%d\xC2\xB0""C",
                  static_cast<int>(lroundf(st.weather.temperature_c)));
     }
-    lv_label_set_text(s_temp_pill_label, pill_text);
-    lv_obj_set_style_text_color(
-        s_temp_pill_label,
-        (s_forecast_page >= 1) ? lv_color_hex(0x64B5F6) : lv_color_hex(0x4C8CF5),
-        LV_PART_MAIN);
+    set_label_text_if_changed(s_temp_pill_label, pill_text);
+    const bool want_temp_fc = (s_forecast_page >= 1);
+    if (!s_style_cache.valid || s_style_cache.temp_fc != want_temp_fc) {
+        s_style_cache.temp_fc = want_temp_fc;
+        lv_obj_set_style_text_color(
+            s_temp_pill_label,
+            want_temp_fc ? lv_color_hex(0x64B5F6) : lv_color_hex(0x4C8CF5),
+            LV_PART_MAIN);
+    }
+    s_style_cache.el = s_el_on;
+    s_style_cache.valid = true;
 }
 
 }  // namespace
@@ -2014,9 +2336,6 @@ void create(lv_obj_t * parent) {
     if (s_lcd_buf == nullptr) {
         s_lcd_buf = alloc_rgb565_buffer(kLcdCanvasW, kLcdCanvasH);
     }
-    if (s_lcd_static_buf == nullptr) {
-        s_lcd_static_buf = alloc_rgb565_buffer(kLcdCanvasW, kLcdCanvasH);
-    }
     if (s_left_wing_buf == nullptr) {
         s_left_wing_buf = alloc_rgb565_buffer(kWingW, kWingH);
     }
@@ -2026,6 +2345,18 @@ void create(lv_obj_t * parent) {
     if (s_weather_buf == nullptr) {
         s_weather_buf = alloc_rgb565_buffer(kWeatherBayW, kWeatherBayH);
     }
+
+    // Pre-bake Normal + EL digit sprites and static LCD backdrop pool once at boot
+    // so mode cycling and first EL presses incur zero ghost/polygon rebuild lag.
+    ensure_digit_sprites(false);
+    ensure_digit_sprites(true);
+    ensure_lcd_static_backdrop(FaceMode::Clock, false);
+    ensure_lcd_static_backdrop(FaceMode::Clock, true);
+    ensure_lcd_static_backdrop(FaceMode::Stopwatch, false);
+    ensure_lcd_static_backdrop(FaceMode::Stopwatch, true);
+    ensure_lcd_static_backdrop(FaceMode::System, false);
+    ensure_lcd_static_backdrop(FaceMode::System, true);
+    ensure_lcd_static_backdrop(FaceMode::Clock, false);
 
     draw_chrome_canvas();
     s_chrome_canvas = make_canvas(s_root, s_chrome_buf, 0, 0, kFaceSize, kFaceSize);
@@ -2125,6 +2456,9 @@ void create(lv_obj_t * parent) {
     s_forecast_page = 0;
     s_el_on = false;
     s_has_state = false;
+    s_prev_lcd = LcdFastKey{};
+    s_prev_aod_ui = false;
+    reset_static_flags();
     set_state(State{});
 }
 

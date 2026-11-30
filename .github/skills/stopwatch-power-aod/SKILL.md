@@ -46,14 +46,15 @@ Throttle PMIC I2C polling to ~1 Hz (`1000 ms`) so I2C bus bandwidth stays clear 
      - Prefer `gpio_wakeup_enable` + `esp_sleep_enable_gpio_wakeup()` over `EXT1` for light sleep because it keeps `GPIO1/GPIO2` in normal digital IOMUX mode so `M5.BtnA` and `M5.BtnB` work immediately on resume. (Note: `M5.Power.lightSleep()` leaves `wakeupPin = 255` on StopWatch, so configure ESP-IDF wakeup explicitly.)
      - After `esp_light_sleep_start()` returns, call `M5.Display.wakeup()`, reset `lv_tick_inc` baseline (`s_last_lv_tick_ms = millis()`), flush `M5.update()`, refresh RTC + PMIC state, and redraw LVGL immediately.
 
-## 3. Adaptive CPU Frequency Scaling
+## 3. Adaptive CPU Frequency Scaling & Loop Pacing
 
 - Scale CPU to `240 MHz` only during active bursts: stopwatch/timer ticking, Wi-Fi HTTP requests, active web portal, or within 4 s of user input (boost **before** UI redraw on button/touch events).
-- Scale CPU to `80 MHz` during idle clock or AOD (`setCpuFrequencyMhz(80)`).
+- Scale CPU to `80 MHz` during idle clock or AOD (`setCpuFrequencyMhz(80)`). Keep the floor at `80 MHz` (never `40 MHz`, which drops the ESP32-S3 APB clock below 80 MHz and breaks M5GFX QSPI / internal I2C timing).
+- Keep `delay(1)` while active or running Chrono/Timer for 1 ms button polling, and yield adaptively using `lv_timer_handler()`'s return interval when resting (`2..10 ms` idle clock, `2..20 ms` AOD).
 
 ## 4. Radio Duty Cycling & SNTP Time Sync
 
-- **Bluetooth OFF by Default**: Unless your app explicitly requires BLE peripherals, omit BLE/NimBLE initialization cleanly. Keeping BLE off recovers ~80 KB internal SRAM (`~252 KB` free DRAM idle) and eliminates radio coexistence latency.
+- **Bluetooth OFF by Default**: Unless your app explicitly requires BLE peripherals, omit BLE/NimBLE initialization cleanly. Keeping BLE off recovers ~80 KB internal SRAM (`~250 KB` free DRAM idle) and eliminates radio coexistence latency.
 - **Core-0 Non-Blocking 5-Minute Wi-Fi Bursts (`WIFI_STA -> Sync -> WIFI_OFF`)**:
   - Trigger Wi-Fi connection bursts on boot, after network config changes, and on a 5-minute interval (`kWifiSyncIntervalMs = 300000`) rather than keeping `Wi-Fi` connected continuously.
   - Pin `WiFiClientSecure` / `HTTPClient` HTTPS fetches to a **Core 0** FreeRTOS task (`xTaskCreatePinnedToCore(..., 0)`, stack `8192`) so TLS handshakes never freeze Core 1 buttons or Chrono centiseconds.

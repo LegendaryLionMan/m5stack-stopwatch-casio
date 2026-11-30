@@ -231,34 +231,34 @@
 #define LV_DRAW_SW_SUPPORT_RGB565 1
 
 /** RGB565 swapped */
-#define LV_DRAW_SW_SUPPORT_RGB565_SWAPPED 1
+#define LV_DRAW_SW_SUPPORT_RGB565_SWAPPED 0
 
 /** RGB565A8 */
-#define LV_DRAW_SW_SUPPORT_RGB565A8 1
+#define LV_DRAW_SW_SUPPORT_RGB565A8 0
 
 /** RGB888 */
-#define LV_DRAW_SW_SUPPORT_RGB888 1
+#define LV_DRAW_SW_SUPPORT_RGB888 0
 
 /** XRGB8888 */
-#define LV_DRAW_SW_SUPPORT_XRGB8888 1
+#define LV_DRAW_SW_SUPPORT_XRGB8888 0
 
 /** ARGB8888 */
-#define LV_DRAW_SW_SUPPORT_ARGB8888 1
+#define LV_DRAW_SW_SUPPORT_ARGB8888 0
 
 /** ARGB8888 premultiplied */
-#define LV_DRAW_SW_SUPPORT_ARGB8888_PREMULTIPLIED 1
+#define LV_DRAW_SW_SUPPORT_ARGB8888_PREMULTIPLIED 0
 
 /** L8 */
-#define LV_DRAW_SW_SUPPORT_L8 1
+#define LV_DRAW_SW_SUPPORT_L8 0
 
 /** AL88 */
-#define LV_DRAW_SW_SUPPORT_AL88 1
+#define LV_DRAW_SW_SUPPORT_AL88 0
 
 /** A8 */
 #define LV_DRAW_SW_SUPPORT_A8 1
 
 /** I1 */
-#define LV_DRAW_SW_SUPPORT_I1 1
+#define LV_DRAW_SW_SUPPORT_I1 0
 
 #if LV_DRAW_SW_SUPPORT_I1
 /** Pixels brighter than this luminance become active (set) when rendering to I1. */
@@ -2466,7 +2466,7 @@
 /** Include the header given by LV_ATTRIBUTE_CUSTOM_INCLUDE to override the
  *  LV_ATTRIBUTE_* macros for your platform.
  */
-#define LV_ATTRIBUTE_USE_CUSTOM_INCLUDE 0
+#define LV_ATTRIBUTE_USE_CUSTOM_INCLUDE 1
 
 #if LV_ATTRIBUTE_USE_CUSTOM_INCLUDE
 /** Optional header to override LV_ATTRIBUTE_* macros for your platform.
@@ -2524,7 +2524,7 @@
  *    Leave undefined if not using a binding.
  *    e.g. mp_rom_map_elem_t entry = {MP_ROM_QSTR(MP_QSTR_##int_value), MP_ROM_INT(int_value)}
  */
-#define LV_ATTRIBUTE_CUSTOM_INCLUDE ""
+#define LV_ATTRIBUTE_CUSTOM_INCLUDE "lv_attr_esp32.h"
 
 #endif /*LV_ATTRIBUTE_USE_CUSTOM_INCLUDE*/
 

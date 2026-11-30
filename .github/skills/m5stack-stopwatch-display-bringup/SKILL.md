@@ -50,13 +50,18 @@ its flush callback.
   shrunk bounds.
 - Use LVGL v9 APIs with `LV_COLOR_FORMAT_RGB565` and `#define LV_DEF_REFR_PERIOD 16`
   (`include/esp32/lv_conf.h` & `include/native/lv_conf.h`), with two partial
-  buffers of 48 lines each. Allocate from PSRAM first (`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`),
-  falling back to internal 8-bit RAM (`~252 KB` free DRAM idle leaves headroom if
-  moving smaller `24–32` line buffers to `MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL` later).
+  buffers of 48 lines each. Trim unused `LV_DRAW_SW_SUPPORT_*` formats and
+  place `LV_ATTRIBUTE_TICK_INC`/`TIMER_HANDLER`/`FLUSH_READY` in `IRAM_ATTR` via
+  `include/esp32/lv_attr_esp32.h`. Keep draw buffers in OPI PSRAM
+  (`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`, falling back to internal 8-bit RAM):
+  A/B testing confirmed internal DMA SRAM buffers cost `88 KB` DRAM (`~250 KB`
+  idle -> `163 KB`) for `0%` steady Chrono FPS gain.
 - Keep `lv_obj_invalidate_area()` partial redraw rectangles on **even `CO5300` coordinates** (`x1`, `y1`, width, height) for glitch-free sub-second refreshes.
-- In the flush callback, send the RGB565 area via
-  `M5.Display.pushImage(..., reinterpret_cast<const lgfx::rgb565_t *>(pixels))`
-  and call `lv_display_flush_ready()` on every flush.
+- In the flush callback, keep M5GFX's default `auto_display = true` and send the
+  RGB565 area via `M5.Display.pushImage(..., reinterpret_cast<const lgfx::rgb565_t *>(pixels))`,
+  calling `lv_display_flush_ready()` on every flush. Avoid `setAutoDisplay(false)`
+  for multi-rect updates because `Panel_AMOLED_Framebuffer::_range_mod` coalesces
+  disjoint dirty regions into one large QSPI bounding box.
 - Poll `M5Unified` using `M5.update()`. Advance LVGL once per loop with elapsed
   milliseconds (`lv_tick_inc(now - last_tick_ms)`) before `lv_timer_handler()`.
   Do not enable a second LVGL tick source.

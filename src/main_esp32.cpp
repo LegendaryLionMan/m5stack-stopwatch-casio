@@ -1017,7 +1017,7 @@ void loop() {
 #if STOPWATCH_BENCH
     const int64_t lvgl_t0 = esp_timer_get_time();
 #endif
-    lv_timer_handler();
+    const uint32_t lv_next_ms = lv_timer_handler();
 #if STOPWATCH_BENCH
     watch::bench::record_lvgl(static_cast<uint32_t>(esp_timer_get_time() - lvgl_t0));
     watch::bench::record_loop(static_cast<uint32_t>(esp_timer_get_time() - loop_t0));
@@ -1042,5 +1042,11 @@ void loop() {
             s_state.wifi_connected ? "on" : "sleep",
             s_state.aod_active ? "on" : "off");
     }
-    delay((busy || s_chrono.running || s_timer.running) ? 1 : 8);
+    uint32_t loop_delay_ms = 1U;
+    if (!busy && !s_chrono.running && !s_timer.running) {
+        const uint32_t max_idle_ms = s_state.aod_active ? 20U : 10U;
+        loop_delay_ms = (lv_next_ms < max_idle_ms) ? lv_next_ms : max_idle_ms;
+        if (loop_delay_ms < 2U) loop_delay_ms = 2U;
+    }
+    delay(loop_delay_ms);
 }

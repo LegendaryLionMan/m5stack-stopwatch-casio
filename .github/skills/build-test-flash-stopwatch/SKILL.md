@@ -96,7 +96,7 @@ s.close()"
   `First LVGL flush reached the StopWatch display.`, ready banner
   (`CASIO-style watch face ready (BLE=off, WiFi=5m duty cycle).`), background
   SNTP + weather completion (`[wifi] sync done (ntp=ok); radio sleeping for 5 min.`),
-  and recurring `[casio]` heartbeats (`dram=~252K`, `wifi=sleep`, `cpu=80/240`).
+  and recurring `[casio]` heartbeats (`dram=~250K`, `wifi=sleep`, `cpu=80/240`).
 - Perform a cold power-off/power-on cycle after flashing.
 - Visually verify the physical screen; also confirm button `A` (instant mode
   cycle), button `B` (instant Chrono/Timer start-pause or crisp short-release /
