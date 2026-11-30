@@ -1,0 +1,1545 @@
+#include "ui/watch_face.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef ARDUINO
+#include <esp_heap_caps.h>
+#endif
+
+namespace watch {
+namespace ui {
+namespace {
+
+constexpr int32_t kFaceSize = 468;
+constexpr int32_t kCenter = kFaceSize / 2;
+
+constexpr int32_t kLcdOuterX = 72;
+constexpr int32_t kLcdOuterY = 113;
+constexpr int32_t kLcdOuterW = 324;
+constexpr int32_t kLcdOuterH = 242;
+
+constexpr int32_t kLcdCanvasX = 78;
+constexpr int32_t kLcdCanvasY = 119;
+constexpr int32_t kLcdCanvasW = 312;
+constexpr int32_t kLcdCanvasH = 230;
+
+constexpr int32_t kWingW = 42;
+constexpr int32_t kWingH = 84;
+constexpr int32_t kLeftWingX = 27;
+constexpr int32_t kRightWingX = 399;
+constexpr int32_t kWingY = 192;
+
+constexpr int32_t kWeatherBayX = 140;
+constexpr int32_t kWeatherBayY = 398;
+constexpr int32_t kWeatherBayW = 188;
+constexpr int32_t kWeatherBayH = 29;
+
+constexpr float kPi = 3.14159265f;
+
+struct PointF {
+    float x;
+    float y;
+};
+
+struct Rgb {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+};
+
+constexpr Rgb kBlack = {0, 0, 0};
+constexpr Rgb kBlueOuter = {42, 120, 244};
+constexpr Rgb kBlueInner = {36, 108, 228};
+constexpr Rgb kBlueDark = {22, 70, 152};
+constexpr Rgb kRedPtr = {230, 56, 48};
+constexpr Rgb kGoldBrand = {232, 182, 66};
+constexpr Rgb kWhiteFrame = {216, 222, 228};
+constexpr Rgb kPillBg = {7, 13, 23};
+
+constexpr Rgb kLcdBgNormal = {205, 211, 203};
+constexpr Rgb kLcdInkNormal = {24, 30, 36};
+constexpr Rgb kLcdGhostNormal = {152, 160, 151};
+constexpr Rgb kLcdBevelDark = {112, 118, 110};
+constexpr Rgb kLcdBevelLight = {226, 232, 224};
+
+constexpr Rgb kLcdBgEl = {76, 224, 236};
+constexpr Rgb kLcdInkEl = {6, 26, 34};
+constexpr Rgb kLcdGhostEl = {50, 174, 186};
+constexpr Rgb kLcdBevelElDark = {36, 148, 162};
+constexpr Rgb kLcdBevelElLight = {144, 245, 252};
+
+uint16_t * s_chrome_buf = nullptr;
+uint16_t * s_lcd_buf = nullptr;
+uint16_t * s_left_wing_buf = nullptr;
+uint16_t * s_right_wing_buf = nullptr;
+uint16_t * s_weather_buf = nullptr;
+
+lv_obj_t * s_root = nullptr;
+lv_obj_t * s_chrome_canvas = nullptr;
+lv_obj_t * s_lcd_canvas = nullptr;
+lv_obj_t * s_left_wing_canvas = nullptr;
+lv_obj_t * s_right_wing_canvas = nullptr;
+lv_obj_t * s_weather_canvas = nullptr;
+lv_obj_t * s_el_ring = nullptr;
+
+lv_obj_t * s_mode_top_label = nullptr;
+lv_obj_t * s_brand_right_label = nullptr;
+lv_obj_t * s_left_wing_label = nullptr;
+lv_obj_t * s_bottom_left_label = nullptr;
+lv_obj_t * s_bottom_right_label = nullptr;
+lv_obj_t * s_temp_pill_label = nullptr;
+lv_obj_t * s_lcd_badge_label = nullptr;
+lv_obj_t * s_lcd_el_label = nullptr;
+lv_obj_t * s_lcd_humidity_pct_label = nullptr;
+lv_obj_t * s_lcd_col1_tag = nullptr;
+lv_obj_t * s_lcd_col2_tag = nullptr;
+lv_obj_t * s_lcd_col3_tag = nullptr;
+
+lv_obj_t * s_sys_group = nullptr;
+lv_obj_t * s_sys_lines[5] = {};
+
+FaceMode s_mode = FaceMode::Clock;
+uint8_t s_forecast_page = 0;  // 0=NOW, 1=+3H, 2=+6H, 3=+12H.
+bool s_el_on = false;
+bool s_has_state = false;
+State s_last_state;
+
+uint16_t * alloc_rgb565_buffer(int32_t width, int32_t height) {
+    const size_t bytes =
+        static_cast<size_t>(width) * static_cast<size_t>(height) * sizeof(uint16_t);
+#ifdef ARDUINO
+    void * ptr = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ptr == nullptr) {
+        ptr = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+    }
+    return static_cast<uint16_t *>(ptr);
+#else
+    return static_cast<uint16_t *>(malloc(bytes));
+#endif
+}
+
+inline uint16_t pack_rgb(uint8_t r, uint8_t g, uint8_t b) {
+    return static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+inline uint16_t pack_rgb(Rgb c) {
+    return pack_rgb(c.r, c.g, c.b);
+}
+
+inline Rgb unpack_rgb(uint16_t px) {
+    const uint8_t r5 = static_cast<uint8_t>((px >> 11) & 0x1F);
+    const uint8_t g6 = static_cast<uint8_t>((px >> 5) & 0x3F);
+    const uint8_t b5 = static_cast<uint8_t>(px & 0x1F);
+    return {
+        static_cast<uint8_t>((r5 << 3) | (r5 >> 2)),
+        static_cast<uint8_t>((g6 << 2) | (g6 >> 4)),
+        static_cast<uint8_t>((b5 << 3) | (b5 >> 2)),
+    };
+}
+
+inline Rgb lerp_rgb(Rgb a, Rgb b, float t) {
+    if (t <= 0.0f) return a;
+    if (t >= 1.0f) return b;
+    return {
+        static_cast<uint8_t>(a.r + (b.r - a.r) * t + 0.5f),
+        static_cast<uint8_t>(a.g + (b.g - a.g) * t + 0.5f),
+        static_cast<uint8_t>(a.b + (b.b - a.b) * t + 0.5f),
+    };
+}
+
+inline void blend_px(uint16_t * buf, int32_t w, int32_t h, int32_t x, int32_t y,
+                     Rgb color, float alpha) {
+    if (buf == nullptr || x < 0 || y < 0 || x >= w || y >= h || alpha <= 0.0f) {
+        return;
+    }
+    if (alpha >= 0.995f) {
+        buf[y * w + x] = pack_rgb(color);
+        return;
+    }
+    const Rgb bg = unpack_rgb(buf[y * w + x]);
+    buf[y * w + x] = pack_rgb(lerp_rgb(bg, color, alpha));
+}
+
+void fill_buf(uint16_t * buf, int32_t w, int32_t h, Rgb color) {
+    if (buf == nullptr) return;
+    const uint16_t px = pack_rgb(color);
+    const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
+    for (size_t i = 0; i < count; ++i) {
+        buf[i] = px;
+    }
+}
+
+void fill_rect_aa(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                  float rw, float rh, Rgb color, float alpha = 1.0f) {
+    const int32_t x0 = static_cast<int32_t>(floorf(x));
+    const int32_t y0 = static_cast<int32_t>(floorf(y));
+    const int32_t x1 = static_cast<int32_t>(ceilf(x + rw));
+    const int32_t y1 = static_cast<int32_t>(ceilf(y + rh));
+    for (int32_t py = y0; py <= y1; ++py) {
+        if (py < 0 || py >= h) continue;
+        const float cy = py + 0.5f;
+        const float dy = fmaxf(y - cy, cy - (y + rh));
+        for (int32_t px = x0; px <= x1; ++px) {
+            if (px < 0 || px >= w) continue;
+            const float cx = px + 0.5f;
+            const float dx = fmaxf(x - cx, cx - (x + rw));
+            const float d = fmaxf(dx, dy);
+            if (d <= -0.5f) {
+                blend_px(buf, w, h, px, py, color, alpha);
+            } else if (d < 0.5f) {
+                blend_px(buf, w, h, px, py, color, (0.5f - d) * alpha);
+            }
+        }
+    }
+}
+
+void fill_round_rect(uint16_t * buf, int32_t w, int32_t h, int32_t rx, int32_t ry,
+                     int32_t rw, int32_t rh, float radius, Rgb color) {
+    const float x_min = static_cast<float>(rx);
+    const float y_min = static_cast<float>(ry);
+    const float x_max = static_cast<float>(rx + rw);
+    const float y_max = static_cast<float>(ry + rh);
+    const float r = fminf(radius, fminf(rw * 0.5f, rh * 0.5f));
+    for (int32_t py = ry - 1; py <= ry + rh + 1; ++py) {
+        if (py < 0 || py >= h) continue;
+        const float cy = py + 0.5f;
+        for (int32_t px = rx - 1; px <= rx + rw + 1; ++px) {
+            if (px < 0 || px >= w) continue;
+            const float cx = px + 0.5f;
+            const float qx = fmaxf((x_min + r) - cx, cx - (x_max - r));
+            const float qy = fmaxf((y_min + r) - cy, cy - (y_max - r));
+            const float ux = fmaxf(qx, 0.0f);
+            const float uy = fmaxf(qy, 0.0f);
+            const float dist = sqrtf(ux * ux + uy * uy) + fminf(fmaxf(qx, qy), 0.0f) - r;
+            if (dist <= -0.5f) {
+                blend_px(buf, w, h, px, py, color, 1.0f);
+            } else if (dist < 0.5f) {
+                blend_px(buf, w, h, px, py, color, 0.5f - dist);
+            }
+        }
+    }
+}
+
+void stroke_round_rect(uint16_t * buf, int32_t w, int32_t h, float rx, float ry,
+                       float rw, float rh, float radius, float thickness, Rgb color) {
+    const float half_t = thickness * 0.5f;
+    const float r = fminf(radius, fminf(rw * 0.5f, rh * 0.5f));
+    const int32_t x0 = static_cast<int32_t>(floorf(rx - half_t - 1.0f));
+    const int32_t y0 = static_cast<int32_t>(floorf(ry - half_t - 1.0f));
+    const int32_t x1 = static_cast<int32_t>(ceilf(rx + rw + half_t + 1.0f));
+    const int32_t y1 = static_cast<int32_t>(ceilf(ry + rh + half_t + 1.0f));
+    for (int32_t py = y0; py <= y1; ++py) {
+        if (py < 0 || py >= h) continue;
+        const float cy = py + 0.5f;
+        for (int32_t px = x0; px <= x1; ++px) {
+            if (px < 0 || px >= w) continue;
+            const float cx = px + 0.5f;
+            const float qx = fmaxf((rx + r) - cx, cx - (rx + rw - r));
+            const float qy = fmaxf((ry + r) - cy, cy - (ry + rh - r));
+            const float ux = fmaxf(qx, 0.0f);
+            const float uy = fmaxf(qy, 0.0f);
+            const float sdf = sqrtf(ux * ux + uy * uy) + fminf(fmaxf(qx, qy), 0.0f) - r;
+            const float edge = fabsf(sdf) - half_t;
+            if (edge < 0.5f) {
+                const float cov = edge <= -0.5f ? 1.0f : (0.5f - edge);
+                blend_px(buf, w, h, px, py, color, cov);
+            }
+        }
+    }
+}
+
+void fill_circle(uint16_t * buf, int32_t w, int32_t h, float cx, float cy,
+                 float radius, Rgb color, float alpha = 1.0f) {
+    const int32_t x0 = static_cast<int32_t>(floorf(cx - radius - 1.0f));
+    const int32_t y0 = static_cast<int32_t>(floorf(cy - radius - 1.0f));
+    const int32_t x1 = static_cast<int32_t>(ceilf(cx + radius + 1.0f));
+    const int32_t y1 = static_cast<int32_t>(ceilf(cy + radius + 1.0f));
+    for (int32_t py = y0; py <= y1; ++py) {
+        if (py < 0 || py >= h) continue;
+        const float dy = (py + 0.5f) - cy;
+        for (int32_t px = x0; px <= x1; ++px) {
+            if (px < 0 || px >= w) continue;
+            const float dx = (px + 0.5f) - cx;
+            const float dist = sqrtf(dx * dx + dy * dy) - radius;
+            if (dist <= -0.5f) {
+                blend_px(buf, w, h, px, py, color, alpha);
+            } else if (dist < 0.5f) {
+                blend_px(buf, w, h, px, py, color, (0.5f - dist) * alpha);
+            }
+        }
+    }
+}
+
+float point_segment_dist(float px, float py, float x0, float y0, float x1, float y1) {
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-6f) {
+        return sqrtf((px - x0) * (px - x0) + (py - y0) * (py - y0));
+    }
+    float t = ((px - x0) * dx + (py - y0) * dy) / len2;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    const float proj_x = x0 + t * dx;
+    const float proj_y = y0 + t * dy;
+    return sqrtf((px - proj_x) * (px - proj_x) + (py - proj_y) * (py - proj_y));
+}
+
+void draw_capsule_line(uint16_t * buf, int32_t w, int32_t h, float x0, float y0,
+                       float x1, float y1, float width, Rgb color,
+                       float alpha = 1.0f) {
+    const float half_w = width * 0.5f;
+    const int32_t min_x = static_cast<int32_t>(floorf(fminf(x0, x1) - half_w - 1.0f));
+    const int32_t max_x = static_cast<int32_t>(ceilf(fmaxf(x0, x1) + half_w + 1.0f));
+    const int32_t min_y = static_cast<int32_t>(floorf(fminf(y0, y1) - half_w - 1.0f));
+    const int32_t max_y = static_cast<int32_t>(ceilf(fmaxf(y0, y1) + half_w + 1.0f));
+    for (int32_t py = min_y; py <= max_y; ++py) {
+        if (py < 0 || py >= h) continue;
+        const float cy = py + 0.5f;
+        for (int32_t px = min_x; px <= max_x; ++px) {
+            if (px < 0 || px >= w) continue;
+            const float d = point_segment_dist(px + 0.5f, cy, x0, y0, x1, y1) - half_w;
+            if (d <= -0.5f) {
+                blend_px(buf, w, h, px, py, color, alpha);
+            } else if (d < 0.5f) {
+                blend_px(buf, w, h, px, py, color, (0.5f - d) * alpha);
+            }
+        }
+    }
+}
+
+void draw_poly_outline(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
+                       size_t count, float stroke_w, Rgb color,
+                       float alpha = 1.0f) {
+    for (size_t i = 0; i < count; ++i) {
+        const PointF & a = pts[i];
+        const PointF & b = pts[(i + 1) % count];
+        draw_capsule_line(buf, w, h, a.x, a.y, b.x, b.y, stroke_w, color, alpha);
+    }
+}
+
+void fill_convex_poly(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
+                      size_t count, Rgb color, float alpha = 1.0f) {
+    if (count < 3) return;
+    float min_x = pts[0].x;
+    float max_x = pts[0].x;
+    float min_y = pts[0].y;
+    float max_y = pts[0].y;
+    for (size_t i = 1; i < count; ++i) {
+        if (pts[i].x < min_x) min_x = pts[i].x;
+        if (pts[i].x > max_x) max_x = pts[i].x;
+        if (pts[i].y < min_y) min_y = pts[i].y;
+        if (pts[i].y > max_y) max_y = pts[i].y;
+    }
+    const int32_t ix0 = static_cast<int32_t>(floorf(min_x - 1.0f));
+    const int32_t ix1 = static_cast<int32_t>(ceilf(max_x + 1.0f));
+    const int32_t iy0 = static_cast<int32_t>(floorf(min_y - 1.0f));
+    const int32_t iy1 = static_cast<int32_t>(ceilf(max_y + 1.0f));
+
+    for (int32_t py = iy0; py <= iy1; ++py) {
+        if (py < 0 || py >= h) continue;
+        const float cy = py + 0.5f;
+        for (int32_t px = ix0; px <= ix1; ++px) {
+            if (px < 0 || px >= w) continue;
+            const float cx = px + 0.5f;
+            float max_signed_edge = -1e9f;
+            float min_edge_dist = 1e9f;
+            // Signed distance assuming consistent winding (CCW or CW): compute via edge cross + winding.
+            bool all_pos = true;
+            bool all_neg = true;
+            for (size_t i = 0; i < count; ++i) {
+                const PointF & a = pts[i];
+                const PointF & b = pts[(i + 1) % count];
+                const float ex = b.x - a.x;
+                const float ey = b.y - a.y;
+                const float cross = ex * (cy - a.y) - ey * (cx - a.x);
+                if (cross < 0.0f) all_pos = false;
+                if (cross > 0.0f) all_neg = false;
+                const float d = point_segment_dist(cx, cy, a.x, a.y, b.x, b.y);
+                if (d < min_edge_dist) min_edge_dist = d;
+            }
+            const bool inside = all_pos || all_neg;
+            max_signed_edge = inside ? -min_edge_dist : min_edge_dist;
+            if (max_signed_edge <= -0.5f) {
+                blend_px(buf, w, h, px, py, color, alpha);
+            } else if (max_signed_edge < 0.5f) {
+                blend_px(buf, w, h, px, py, color, (0.5f - max_signed_edge) * alpha);
+            }
+        }
+    }
+}
+
+void draw_chamfer_pill_outline(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                               float pw, float ph, float cut, float stroke_w,
+                               Rgb color) {
+    const PointF pts[8] = {
+        {x + cut, y},
+        {x + pw - cut, y},
+        {x + pw, y + cut},
+        {x + pw, y + ph - cut},
+        {x + pw - cut, y + ph},
+        {x + cut, y + ph},
+        {x, y + ph - cut},
+        {x, y + cut},
+    };
+    draw_poly_outline(buf, w, h, pts, 8, stroke_w, color);
+}
+
+void fill_chamfer_pill(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                       float pw, float ph, float cut, Rgb color) {
+    const PointF pts[8] = {
+        {x + cut, y},
+        {x + pw - cut, y},
+        {x + pw, y + cut},
+        {x + pw, y + ph - cut},
+        {x + pw - cut, y + ph},
+        {x + cut, y + ph},
+        {x, y + ph - cut},
+        {x, y + cut},
+    };
+    fill_convex_poly(buf, w, h, pts, 8, color);
+}
+
+// Draw authentic F-91W slanted gold model wordmark with smooth vector strokes.
+void draw_casio_f91w_badge(uint16_t * buf, int32_t w, int32_t h) {
+    const float top = 46.5f;
+    const float mid = 53.5f;
+    const float bot = 60.5f;
+    const float lean = 2.8f;  // Top-right italic slant across height 14 px.
+    const float sw = 2.4f;
+
+    auto sl_line = [&](float x0, float y0, float x1, float y1) {
+        auto skew = [&](float y) {
+            return lean * ((bot - y) / (bot - top));
+        };
+        draw_capsule_line(buf, w, h, x0 + skew(y0), y0, x1 + skew(y1), y1, sw, kGoldBrand);
+    };
+
+    // 'F' (x = 247..257)
+    sl_line(247.0f, top, 247.0f, bot);
+    sl_line(247.0f, top, 257.0f, top);
+    sl_line(247.0f, mid, 255.0f, mid);
+
+    // '-' (x = 261..268)
+    sl_line(261.0f, mid, 268.0f, mid);
+
+    // '9' (x = 272..282)
+    sl_line(272.0f, top, 282.0f, top);
+    sl_line(272.0f, top, 272.0f, mid);
+    sl_line(272.0f, mid, 282.0f, mid);
+    sl_line(282.0f, top, 282.0f, bot);
+    sl_line(272.5f, bot, 282.0f, bot);
+
+    // '1' (x = 289..296)
+    sl_line(289.0f, top + 2.2f, 293.0f, top);
+    sl_line(293.0f, top, 293.0f, bot);
+    sl_line(289.0f, bot, 296.5f, bot);
+
+    // 'W' (x = 301..317)
+    sl_line(301.0f, top, 304.5f, bot);
+    sl_line(304.5f, bot, 309.0f, mid - 1.5f);
+    sl_line(309.0f, mid - 1.5f, 313.5f, bot);
+    sl_line(313.5f, bot, 317.0f, top);
+}
+
+void draw_chrome_canvas() {
+    if (s_chrome_buf == nullptr) return;
+    fill_buf(s_chrome_buf, kFaceSize, kFaceSize, kBlack);
+
+    // Pure black OLED dial edge-to-edge (no simulated hardware bezel ring);
+    // expand electric cobalt-blue chamfered octagonal canopy & wings to fill the 468x468 glass.
+    auto draw_side_arcs = [&](float radius, float side_dy, float stroke_w, Rgb col) {
+        const float start_deg = -asinf(side_dy / radius) * 180.0f / kPi;
+        const float end_deg = asinf(side_dy / radius) * 180.0f / kPi;
+        const int steps = 110;
+        for (int s = 0; s < steps; ++s) {
+            const float a0 = (start_deg + (end_deg - start_deg) * s / steps) * kPi / 180.0f;
+            const float a1 = (start_deg + (end_deg - start_deg) * (s + 1) / steps) * kPi / 180.0f;
+            draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize,
+                              kCenter + cosf(a0) * radius, kCenter + sinf(a0) * radius,
+                              kCenter + cosf(a1) * radius, kCenter + sinf(a1) * radius,
+                              stroke_w, col);
+            draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize,
+                              kCenter - cosf(a0) * radius, kCenter + sinf(a0) * radius,
+                              kCenter - cosf(a1) * radius, kCenter + sinf(a1) * radius,
+                              stroke_w, col);
+        }
+    };
+
+    // Outer continuous blue frame (r = 224 side arcs, y_top = 28, y_bot = 440).
+    const float out_r = 224.0f;
+    const float out_side_dy = 162.0f;  // y = 72 / 396
+    const float out_side_x = sqrtf(out_r * out_r - out_side_dy * out_side_dy);
+    const float out_flat_half = 96.0f;
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - out_flat_half, 28.0f,
+                      kCenter + out_flat_half, 28.0f, 4.2f, kBlueOuter);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - out_flat_half, 28.0f,
+                      kCenter - out_side_x, 72.0f, 4.2f, kBlueOuter);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter + out_flat_half, 28.0f,
+                      kCenter + out_side_x, 72.0f, 4.2f, kBlueOuter);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - out_flat_half, 440.0f,
+                      kCenter + out_flat_half, 440.0f, 4.2f, kBlueOuter);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - out_flat_half, 440.0f,
+                      kCenter - out_side_x, 396.0f, 4.2f, kBlueOuter);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter + out_flat_half, 440.0f,
+                      kCenter + out_side_x, 396.0f, 4.2f, kBlueOuter);
+    draw_side_arcs(out_r, out_side_dy, 4.2f, kBlueOuter);
+
+    // Inner blue frame: top canopy chamber (y = 36..72), bottom weather chamber (y = 396..432), side r = 213.
+    const float in_r = 213.0f;
+    const float in_side_dy = 162.0f;  // Joins y = 72 and y = 396 crossbars seamlessly on circle r = 213.
+    const float in_bar_half = sqrtf(in_r * in_r - in_side_dy * in_side_dy);
+    const float in_flat_half = 91.0f;
+
+    // Top inner canopy closed chamber.
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - in_flat_half, 36.0f,
+                      kCenter + in_flat_half, 36.0f, 3.0f, kBlueInner);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - in_flat_half, 36.0f,
+                      kCenter - in_bar_half, 72.0f, 3.0f, kBlueInner);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter + in_flat_half, 36.0f,
+                      kCenter + in_bar_half, 72.0f, 3.0f, kBlueInner);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - in_bar_half, 72.0f,
+                      kCenter + in_bar_half, 72.0f, 3.0f, kBlueInner);
+
+    // Bottom inner weather chamber.
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - in_bar_half, 396.0f,
+                      kCenter + in_bar_half, 396.0f, 3.0f, kBlueInner);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - in_bar_half, 396.0f,
+                      kCenter - in_flat_half, 432.0f, 3.0f, kBlueInner);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter + in_bar_half, 396.0f,
+                      kCenter + in_flat_half, 432.0f, 3.0f, kBlueInner);
+    draw_capsule_line(s_chrome_buf, kFaceSize, kFaceSize, kCenter - in_flat_half, 432.0f,
+                      kCenter + in_flat_half, 432.0f, 3.0f, kBlueInner);
+
+    draw_side_arcs(in_r, in_side_dy, 3.0f, kBlueInner);
+
+    // Custom slanted gold F-91W wordmark inside top canopy.
+    draw_casio_f91w_badge(s_chrome_buf, kFaceSize, kFaceSize);
+
+    // Red directional triangles aligned cleanly inside inner dial ring.
+    const PointF tri_tl[3] = {{90.0f, 92.0f}, {104.0f, 85.5f}, {104.0f, 98.5f}};
+    fill_convex_poly(s_chrome_buf, kFaceSize, kFaceSize, tri_tl, 3, kRedPtr);
+    const PointF tri_bl[3] = {{90.0f, 376.0f}, {104.0f, 369.5f}, {104.0f, 382.5f}};
+    fill_convex_poly(s_chrome_buf, kFaceSize, kFaceSize, tri_bl, 3, kRedPtr);
+    const PointF tri_br[3] = {{378.0f, 376.0f}, {364.0f, 369.5f}, {364.0f, 382.5f}};
+    fill_convex_poly(s_chrome_buf, kFaceSize, kFaceSize, tri_br, 3, kRedPtr);
+
+    // Double-bordered rectangular LCD outer bezel at (72, 113, 324x242).
+    stroke_round_rect(s_chrome_buf, kFaceSize, kFaceSize,
+                      static_cast<float>(kLcdOuterX), static_cast<float>(kLcdOuterY),
+                      static_cast<float>(kLcdOuterW), static_cast<float>(kLcdOuterH),
+                      14.0f, 2.4f, kWhiteFrame);
+    stroke_round_rect(s_chrome_buf, kFaceSize, kFaceSize,
+                      static_cast<float>(kLcdOuterX + 4),
+                      static_cast<float>(kLcdOuterY + 4),
+                      static_cast<float>(kLcdOuterW - 8),
+                      static_cast<float>(kLcdOuterH - 8),
+                      10.5f, 1.5f, {138, 146, 154});
+}
+
+// Tapered 6-point hexagonal 7-segment renderer (solid or hollow ghost outline).
+void draw_7seg_digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                     float dw, float dh, float seg_w, uint8_t mask,
+                     bool draw_ghost, Rgb on_col, Rgb ghost_col,
+                     float outline_w = 1.0f) {
+    const float ht = seg_w * 0.5f;
+    const float gap = fmaxf(0.8f, seg_w * 0.22f);
+    const float mid_y = y + dh * 0.5f;
+    const float top_cy = y + ht;
+    const float bot_cy = y + dh - ht;
+    const float left_cx = x + ht;
+    const float right_cx = x + dw - ht;
+
+    auto emit_horiz = [&](float cy, bool lit) {
+        const float hx0 = left_cx + gap;
+        const float hx1 = right_cx - gap;
+        if (hx1 <= hx0 + ht * 2.0f) return;
+        const PointF poly[6] = {
+            {hx0, cy},
+            {hx0 + ht, cy - ht},
+            {hx1 - ht, cy - ht},
+            {hx1, cy},
+            {hx1 - ht, cy + ht},
+            {hx0 + ht, cy + ht},
+        };
+        if (lit) {
+            fill_convex_poly(buf, w, h, poly, 6, on_col);
+        } else if (draw_ghost) {
+            draw_poly_outline(buf, w, h, poly, 6, outline_w, ghost_col, 0.44f);
+        }
+    };
+
+    auto emit_vert = [&](float cx, float vy0, float vy1, bool lit) {
+        const float y0 = vy0 + gap;
+        const float y1 = vy1 - gap;
+        if (y1 <= y0 + ht * 2.0f) return;
+        const PointF poly[6] = {
+            {cx, y0},
+            {cx + ht, y0 + ht},
+            {cx + ht, y1 - ht},
+            {cx, y1},
+            {cx - ht, y1 - ht},
+            {cx - ht, y0 + ht},
+        };
+        if (lit) {
+            fill_convex_poly(buf, w, h, poly, 6, on_col);
+        } else if (draw_ghost) {
+            draw_poly_outline(buf, w, h, poly, 6, outline_w, ghost_col, 0.44f);
+        }
+    };
+
+    // Bit order: A(0), B(1), C(2), D(3), E(4), F(5), G(6).
+    emit_horiz(top_cy, (mask & 0x01) != 0);
+    emit_vert(right_cx, top_cy, mid_y, (mask & 0x02) != 0);
+    emit_vert(right_cx, mid_y, bot_cy, (mask & 0x04) != 0);
+    emit_horiz(bot_cy, (mask & 0x08) != 0);
+    emit_vert(left_cx, mid_y, bot_cy, (mask & 0x10) != 0);
+    emit_vert(left_cx, top_cy, mid_y, (mask & 0x20) != 0);
+    emit_horiz(mid_y, (mask & 0x40) != 0);
+}
+
+uint8_t seven_seg_mask_for_char(char ch) {
+    switch (ch) {
+        case '0': return 0x3F;
+        case '1': return 0x06;
+        case '2': return 0x5B;
+        case '3': return 0x4F;
+        case '4': return 0x66;
+        case '5': return 0x6D;
+        case '6': return 0x7D;
+        case '7': return 0x07;
+        case '8': return 0x7F;
+        case '9': return 0x6F;
+        case '-': return 0x40;
+        case ' ': return 0x00;
+        default: return 0x00;
+    }
+}
+
+// 14-segment alphanumeric mask for sharp Casio weekday names (SUN..SAT) and tags.
+// Bits: 0:A, 1:B, 2:C, 3:D, 4:E, 5:F, 6:G1(L), 7:G2(R), 8:H(TL diag),
+//       9:I(T vert), 10:J(TR diag), 11:K(BL diag), 12:L(B vert), 13:M(BR diag).
+uint16_t fourteen_seg_mask(char ch) {
+    switch (ch) {
+        case 'A': return (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7);
+        case 'D': return (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 9) | (1 << 12);
+        case 'E': return (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6);
+        case 'F': return (1 << 0) | (1 << 4) | (1 << 5) | (1 << 6);
+        case 'H': return (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7);
+        case 'I': return (1 << 0) | (1 << 3) | (1 << 9) | (1 << 12);
+        case 'M': return (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 8) | (1 << 10);
+        case 'N': return (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 8) | (1 << 13);
+        case 'O': return (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5);
+        case 'R': return (1 << 0) | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 13);
+        case 'S': return (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7);
+        case 'T': return (1 << 0) | (1 << 9) | (1 << 12);
+        case 'U': return (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5);
+        case 'W': return (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 11) | (1 << 13);
+        case '-': return (1 << 6) | (1 << 7);
+        default: return 0;
+    }
+}
+
+void draw_14seg_char(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                     float cw, float ch, float stroke_w, char ch_in,
+                     Rgb on_col, Rgb ghost_col) {
+    const uint16_t mask = fourteen_seg_mask(ch_in);
+    const float inset = stroke_w * 0.55f;
+    const float lx = x + inset;
+    const float rx = x + cw - inset;
+    const float mx = x + cw * 0.5f;
+    const float ty = y + inset;
+    const float my = y + ch * 0.5f;
+    const float by = y + ch - inset;
+    const float gap = stroke_w * 0.5f;
+
+    struct SegDef {
+        float x0, y0, x1, y1;
+    };
+    const SegDef segs[14] = {
+        {lx + gap, ty, rx - gap, ty},                   // 0: A
+        {rx, ty + gap, rx, my - gap},                   // 1: B
+        {rx, my + gap, rx, by - gap},                   // 2: C
+        {lx + gap, by, rx - gap, by},                   // 3: D
+        {lx, my + gap, lx, by - gap},                   // 4: E
+        {lx, ty + gap, lx, my - gap},                   // 5: F
+        {lx + gap, my, mx - gap, my},                   // 6: G1
+        {mx + gap, my, rx - gap, my},                   // 7: G2
+        {lx + gap * 1.4f, ty + gap * 1.5f, mx - gap, my - gap * 1.3f},  // 8: H
+        {mx, ty + gap, mx, my - gap},                   // 9: I
+        {rx - gap * 1.4f, ty + gap * 1.5f, mx + gap, my - gap * 1.3f},  // 10: J
+        {lx + gap * 1.4f, by - gap * 1.5f, mx - gap, my + gap * 1.3f},  // 11: K
+        {mx, my + gap, mx, by - gap},                   // 12: L
+        {rx - gap * 1.4f, by - gap * 1.5f, mx + gap, my + gap * 1.3f},  // 13: M
+    };
+
+    // Draw crisp active segments cleanly without wireframe clutter on small weekday glyphs.
+    for (int i = 0; i < 14; ++i) {
+        if ((mask & (1U << i)) == 0) continue;
+        draw_capsule_line(buf, w, h, segs[i].x0, segs[i].y0, segs[i].x1,
+                          segs[i].y1, stroke_w, on_col, 1.0f);
+    }
+    (void)ghost_col;
+}
+
+void draw_lcd_battery_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                           uint8_t percent, bool valid, Rgb ink, Rgb ghost) {
+    // Casio 3-cell battery icon (30x15).
+    draw_capsule_line(buf, w, h, x, y, x + 26.5f, y, 1.8f, ink);
+    draw_capsule_line(buf, w, h, x + 26.5f, y, x + 26.5f, y + 14.0f, 1.8f, ink);
+    draw_capsule_line(buf, w, h, x + 26.5f, y + 14.0f, x, y + 14.0f, 1.8f, ink);
+    draw_capsule_line(buf, w, h, x, y + 14.0f, x, y, 1.8f, ink);
+    fill_rect_aa(buf, w, h, x + 28.0f, y + 4.0f, 3.0f, 6.0f, ink);
+
+    const int bars = !valid ? 0 : (percent >= 70 ? 3 : (percent >= 35 ? 2 : (percent >= 10 ? 1 : 0)));
+    for (int b = 0; b < 3; ++b) {
+        const float bx = x + 3.5f + b * 7.0f;
+        fill_rect_aa(buf, w, h, bx, y + 3.0f, 5.2f, 8.0f,
+                     b < bars ? ink : ghost, b < bars ? 1.0f : 0.45f);
+    }
+}
+
+void draw_lcd_droplet_icon(uint16_t * buf, int32_t w, int32_t h, float cx, float cy,
+                           Rgb ink) {
+    // Bold Casio LCD droplet + crest icon.
+    fill_circle(buf, w, h, cx, cy + 4.0f, 7.0f, ink);
+    const PointF tip[3] = {
+        {cx, cy - 9.5f},
+        {cx - 6.4f, cy + 2.5f},
+        {cx + 6.4f, cy + 2.5f},
+    };
+    fill_convex_poly(buf, w, h, tip, 3, ink);
+    draw_capsule_line(buf, w, h, cx - 3.0f, cy + 1.8f, cx - 2.2f, cy + 5.8f, 1.8f,
+                      s_el_on ? kLcdBgEl : kLcdBgNormal);
+}
+
+void draw_lcd_sunrise_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                           Rgb ink) {
+    draw_capsule_line(buf, w, h, x, y + 13.5f, x + 17.5f, y + 13.5f, 1.8f, ink);
+    fill_circle(buf, w, h, x + 8.8f, y + 11.8f, 4.8f, ink);
+    fill_rect_aa(buf, w, h, x + 2.5f, y + 14.2f, 13.0f, 5.0f,
+                 s_el_on ? kLcdBgEl : kLcdBgNormal);
+    draw_capsule_line(buf, w, h, x + 8.8f, y + 1.2f, x + 8.8f, y + 5.0f, 1.7f, ink);
+    draw_capsule_line(buf, w, h, x + 2.4f, y + 4.0f, x + 5.0f, y + 6.8f, 1.6f, ink);
+    draw_capsule_line(buf, w, h, x + 15.2f, y + 4.0f, x + 12.6f, y + 6.8f, 1.6f, ink);
+}
+
+void draw_lcd_sunset_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                          Rgb ink) {
+    draw_capsule_line(buf, w, h, x, y + 11.5f, x + 17.5f, y + 11.5f, 1.8f, ink);
+    fill_circle(buf, w, h, x + 8.8f, y + 10.2f, 4.6f, ink);
+    fill_rect_aa(buf, w, h, x + 2.5f, y + 12.2f, 13.0f, 5.0f,
+                 s_el_on ? kLcdBgEl : kLcdBgNormal);
+    draw_capsule_line(buf, w, h, x + 8.8f, y + 1.0f, x + 8.8f, y + 5.0f, 1.7f, ink);
+    draw_capsule_line(buf, w, h, x + 6.4f, y + 3.2f, x + 8.8f, y + 5.6f, 1.6f, ink);
+    draw_capsule_line(buf, w, h, x + 11.2f, y + 3.2f, x + 8.8f, y + 5.6f, 1.6f, ink);
+}
+
+void draw_lcd_wind_or_rain_icon(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                                bool rain_mode, Rgb ink) {
+    if (rain_mode) {
+        fill_circle(buf, w, h, x + 6.2f, y + 8.0f, 4.6f, ink);
+        fill_circle(buf, w, h, x + 11.5f, y + 5.8f, 5.5f, ink);
+        fill_circle(buf, w, h, x + 16.8f, y + 8.2f, 4.2f, ink);
+        fill_rect_aa(buf, w, h, x + 5.2f, y + 8.0f, 12.5f, 4.6f, ink);
+        draw_capsule_line(buf, w, h, x + 5.8f, y + 15.0f, x + 4.0f, y + 19.0f, 1.7f, ink);
+        draw_capsule_line(buf, w, h, x + 11.5f, y + 15.0f, x + 9.7f, y + 19.0f, 1.7f, ink);
+        draw_capsule_line(buf, w, h, x + 17.2f, y + 15.0f, x + 15.4f, y + 19.0f, 1.7f, ink);
+    } else {
+        draw_capsule_line(buf, w, h, x, y + 4.5f, x + 16.5f, y + 4.5f, 1.9f, ink);
+        draw_capsule_line(buf, w, h, x + 14.0f, y + 1.8f, x + 17.0f, y + 4.5f, 1.8f, ink);
+        draw_capsule_line(buf, w, h, x + 2.5f, y + 10.0f, x + 20.5f, y + 10.0f, 1.9f, ink);
+        draw_capsule_line(buf, w, h, x, y + 15.2f, x + 14.0f, y + 15.2f, 1.9f, ink);
+        draw_capsule_line(buf, w, h, x + 12.2f, y + 18.0f, x + 14.6f, y + 15.2f, 1.8f, ink);
+    }
+}
+
+void draw_mini_hhmm(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                    bool valid, uint16_t minute_of_day, Rgb ink, Rgb ghost) {
+    char text[6] = "--:--";
+    if (valid) {
+        const unsigned hh = static_cast<unsigned>((minute_of_day / 60U) % 24U);
+        const unsigned mm = static_cast<unsigned>(minute_of_day % 60U);
+        snprintf(text, sizeof(text), "%02u:%02u", hh, mm);
+    }
+    const float dw = 12.5f;
+    const float dh = 24.0f;
+    const float sw = 2.6f;
+    draw_7seg_digit(buf, w, h, x + 0.0f, y, dw, dh, sw, seven_seg_mask_for_char(text[0]), false, ink, ghost, 0.7f);
+    draw_7seg_digit(buf, w, h, x + 15.0f, y, dw, dh, sw, seven_seg_mask_for_char(text[1]), false, ink, ghost, 0.7f);
+    fill_rect_aa(buf, w, h, x + 29.5f, y + 6.8f, 2.5f, 2.5f, valid ? ink : ghost);
+    fill_rect_aa(buf, w, h, x + 29.5f, y + 15.0f, 2.5f, 2.5f, valid ? ink : ghost);
+    draw_7seg_digit(buf, w, h, x + 34.5f, y, dw, dh, sw, seven_seg_mask_for_char(text[3]), false, ink, ghost, 0.7f);
+    draw_7seg_digit(buf, w, h, x + 49.5f, y, dw, dh, sw, seven_seg_mask_for_char(text[4]), false, ink, ghost, 0.7f);
+}
+
+void draw_mini_3digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                      bool valid, uint16_t value, Rgb ink, Rgb ghost) {
+    char chars[4] = {'-', '-', '-', '\0'};
+    if (valid) {
+        const uint16_t clamped = value > 999U ? 999U : value;
+        if (clamped >= 100U) {
+            snprintf(chars, sizeof(chars), "%3u", static_cast<unsigned>(clamped));
+        } else {
+            snprintf(chars, sizeof(chars), " %2u", static_cast<unsigned>(clamped));
+        }
+    }
+    const float dw = 12.5f;
+    const float dh = 24.0f;
+    const float sw = 2.6f;
+    for (int i = 0; i < 3; ++i) {
+        draw_7seg_digit(buf, w, h, x + i * 15.0f, y, dw, dh, sw,
+                        seven_seg_mask_for_char(chars[i]), false, ink, ghost, 0.7f);
+    }
+}
+
+void draw_lcd_canvas(const State & state) {
+    if (s_lcd_buf == nullptr) return;
+    const Rgb bg = s_el_on ? kLcdBgEl : kLcdBgNormal;
+    const Rgb ink = s_el_on ? kLcdInkEl : kLcdInkNormal;
+    const Rgb ghost = s_el_on ? kLcdGhostEl : kLcdGhostNormal;
+    const Rgb bev_dark = s_el_on ? kLcdBevelElDark : kLcdBevelDark;
+    const Rgb bev_light = s_el_on ? kLcdBevelElLight : kLcdBevelLight;
+
+    fill_buf(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bg);
+    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 0.0f, 0.0f,
+                 static_cast<float>(kLcdCanvasW), 3.0f, bev_dark, 0.45f);
+    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 0.0f,
+                 static_cast<float>(kLcdCanvasH - 3), static_cast<float>(kLcdCanvasW),
+                 3.0f, bev_light, 0.55f);
+
+    // 1. Top Status Bar (y = 8..52): Battery | Humidity (or Wall Clock in STW) | Weekday Day.
+    draw_lcd_battery_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 8.0f,
+                          state.battery_percent, state.battery_valid, ink, ghost);
+    char bat_chars[4] = " --";
+    if (state.battery_valid) {
+        const unsigned pct =
+            state.battery_percent > 100 ? 100U : static_cast<unsigned>(state.battery_percent);
+        if (pct == 100U) {
+            snprintf(bat_chars, sizeof(bat_chars), "100");
+        } else {
+            snprintf(bat_chars, sizeof(bat_chars), " %2u", pct);
+        }
+    }
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 7.0f, 27.0f, 8.5f, 22.0f, 2.3f,
+                    seven_seg_mask_for_char(bat_chars[0]), false, ink, ghost, 0.65f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 17.0f, 27.0f, 13.0f, 22.0f, 2.5f,
+                    seven_seg_mask_for_char(bat_chars[1]), false, ink, ghost, 0.65f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 33.0f, 27.0f, 13.0f, 22.0f, 2.5f,
+                    seven_seg_mask_for_char(bat_chars[2]), false, ink, ghost, 0.65f);
+
+    if (s_mode == FaceMode::Stopwatch) {
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 66.0f, 17.0f,
+                       state.time_valid,
+                       static_cast<uint16_t>(state.hour) * 60U + state.minute,
+                       ink, ghost);
+    } else {
+        bool top_val_ok = state.weather.humidity_valid;
+        uint8_t top_pct = state.weather.humidity_percent;
+        if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
+            state.weather.hourly[s_forecast_page - 1].valid) {
+            top_val_ok = true;
+            top_pct = state.weather.hourly[s_forecast_page - 1].precip_prob;
+        }
+        char hum_chars[4] = " --";
+        if (top_val_ok) {
+            const unsigned clamped = top_pct > 100 ? 100U : static_cast<unsigned>(top_pct);
+            if (clamped == 100U) {
+                snprintf(hum_chars, sizeof(hum_chars), "100");
+            } else {
+                snprintf(hum_chars, sizeof(hum_chars), " %2u", clamped);
+            }
+        }
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 58.0f, 10.0f, 12.0f, 40.0f, 3.2f,
+                        seven_seg_mask_for_char(hum_chars[0]), true, ink, ghost, 0.65f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 73.0f, 10.0f, 21.0f, 40.0f, 3.8f,
+                        seven_seg_mask_for_char(hum_chars[1]), false, ink, ghost, 0.75f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 98.0f, 10.0f, 21.0f, 40.0f, 3.8f,
+                        seven_seg_mask_for_char(hum_chars[2]), false, ink, ghost, 0.75f);
+        draw_lcd_droplet_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 141.0f, 36.0f, ink);
+    }
+
+    // Top-right: 14-segment 3-char Weekday + 2-digit 7-seg Day ("SUN 29").
+    const char * wd = state.time_valid ? weekday_name(state.weekday) : "---";
+    for (int i = 0; i < 3; ++i) {
+        draw_14seg_char(s_lcd_buf, kLcdCanvasW, kLcdCanvasH,
+                        166.0f + static_cast<float>(i) * 24.5f, 11.0f,
+                        21.5f, 36.0f, 3.2f, wd[i], ink, ghost);
+    }
+    char day_chars[3] = "--";
+    if (state.time_valid) {
+        snprintf(day_chars, sizeof(day_chars), "%02u", static_cast<unsigned>(state.day % 100U));
+    }
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 247.0f, 11.0f, 23.0f, 36.0f, 3.8f,
+                    seven_seg_mask_for_char(day_chars[0]), false, ink, ghost, 0.75f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 274.0f, 11.0f, 23.0f, 36.0f, 3.8f,
+                    seven_seg_mask_for_char(day_chars[1]), false, ink, ghost, 0.75f);
+
+    if (s_mode == FaceMode::System) {
+        draw_capsule_line(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 56.0f, 300.0f, 56.0f,
+                          1.6f, ink, 0.55f);
+        const uint8_t cur_h = state.time_valid ? static_cast<uint8_t>(state.hour % 24U) : 0U;
+        for (int b = 0; b < 24; ++b) {
+            const float bx = 10.0f + static_cast<float>(b) * 12.2f;
+            const bool active = state.time_valid && (b <= cur_h);
+            stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+                              0.6f, 1.1f, active ? ink : ghost);
+            if (active) {
+                fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f, 5.1f, 9.6f, ink);
+            }
+        }
+        return;
+    }
+
+    // 2. Main Hero Beveled Display: HH:MM + inline SS (Clock) OR MM:SS + cs (Stopwatch).
+    char big_chars[4] = {'-', '-', '-', '-'};
+    char sec_chars[2] = {'-', '-'};
+    bool colon_lit = true;
+    if (s_mode == FaceMode::Stopwatch) {
+        const uint32_t total_cs = state.stopwatch_ms / 10U;
+        const uint32_t total_sec = total_cs / 100U;
+        const uint32_t mins = (total_sec / 60U) % 100U;
+        const uint32_t secs = total_sec % 60U;
+        const uint32_t cs = total_cs % 100U;
+        big_chars[0] = static_cast<char>('0' + (mins / 10U));
+        big_chars[1] = static_cast<char>('0' + (mins % 10U));
+        big_chars[2] = static_cast<char>('0' + (secs / 10U));
+        big_chars[3] = static_cast<char>('0' + (secs % 10U));
+        sec_chars[0] = static_cast<char>('0' + (cs / 10U));
+        sec_chars[1] = static_cast<char>('0' + (cs % 10U));
+        colon_lit = true;
+    } else if (state.time_valid) {
+        big_chars[0] = static_cast<char>('0' + ((state.hour / 10U) % 10U));
+        big_chars[1] = static_cast<char>('0' + (state.hour % 10U));
+        big_chars[2] = static_cast<char>('0' + ((state.minute / 10U) % 10U));
+        big_chars[3] = static_cast<char>('0' + (state.minute % 10U));
+        sec_chars[0] = static_cast<char>('0' + ((state.second / 10U) % 10U));
+        sec_chars[1] = static_cast<char>('0' + (state.second % 10U));
+        colon_lit = true;
+    }
+
+    const float big_w = 47.0f;
+    const float big_h = 84.0f;
+    const float big_t = 9.0f;
+    const float big_y = 58.0f;
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, big_y, big_w, big_h, big_t,
+                    seven_seg_mask_for_char(big_chars[0]), true, ink, ghost, 1.05f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 64.0f, big_y, big_w, big_h, big_t,
+                    seven_seg_mask_for_char(big_chars[1]), true, ink, ghost, 1.05f);
+
+    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 117.0f, big_y + 20.0f, 8.0f, 8.0f,
+                 colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
+    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 117.0f, big_y + 54.0f, 8.0f, 8.0f,
+                 colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
+
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 131.0f, big_y, big_w, big_h, big_t,
+                    seven_seg_mask_for_char(big_chars[2]), true, ink, ghost, 1.05f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 185.0f, big_y, big_w, big_h, big_t,
+                    seven_seg_mask_for_char(big_chars[3]), true, ink, ghost, 1.05f);
+
+    // Inline smaller seconds / centiseconds beside minutes.
+    const float sec_w = 27.0f;
+    const float sec_h = 44.0f;
+    const float sec_t = 5.0f;
+    const float sec_y = big_y + big_h - sec_h;
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
+                    seven_seg_mask_for_char(sec_chars[0]), true, ink, ghost, 0.9f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
+                    seven_seg_mask_for_char(sec_chars[1]), true, ink, ghost, 0.9f);
+
+    // 3. Row 3 — Lower 3-column authentic telemetry (Sunrise | Sunset | Wind or Forecast Precip).
+    const float row3_y = 156.0f;
+    draw_lcd_sunrise_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, row3_y + 2.0f, ink);
+    draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
+                   state.weather.sun_times_valid, state.weather.sunrise_minute, ink, ghost);
+
+    draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 114.0f, row3_y,
+                   state.weather.sun_times_valid, state.weather.sunset_minute, ink, ghost);
+    draw_lcd_sunset_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 181.0f, row3_y + 3.0f, ink);
+
+    bool col3_rain = false;
+    bool col3_valid = state.weather.wind_valid;
+    uint16_t col3_val = state.weather.wind_kmh;
+    if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
+        state.weather.hourly[s_forecast_page - 1].valid) {
+        col3_rain = true;
+        col3_valid = true;
+        col3_val = state.weather.hourly[s_forecast_page - 1].precip_prob;
+    } else if (!state.weather.wind_valid && state.weather.precip_valid) {
+        col3_rain = true;
+        col3_valid = true;
+        col3_val = state.weather.precip_prob;
+    }
+    draw_mini_3digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 214.0f, row3_y,
+                     col3_valid, col3_val, ink, ghost);
+    draw_lcd_wind_or_rain_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 275.0f, row3_y + 2.0f,
+                               col3_rain, ink);
+
+    // 4. Row 4 — 24-Block Segmented Day/Chrono Progress Bar.
+    uint8_t active_blocks = 0;
+    bool bar_active = false;
+    if (s_mode == FaceMode::Stopwatch) {
+        bar_active = (state.stopwatch_ms > 0U);
+        active_blocks = static_cast<uint8_t>(((state.stopwatch_ms / 2500U) % 24U));
+    } else if (state.time_valid) {
+        bar_active = true;
+        active_blocks = static_cast<uint8_t>(state.hour % 24U);
+    }
+
+    for (int b = 0; b < 24; ++b) {
+        const float bx = 10.0f + static_cast<float>(b) * 12.2f;
+        const bool lit = bar_active && (b <= active_blocks);
+        stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+                          0.6f, 1.1f, lit ? ink : ghost);
+        if (lit) {
+            fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f,
+                         5.1f, 9.6f, ink);
+        }
+    }
+}
+
+void draw_wings(const State & state) {
+    if (s_left_wing_buf != nullptr) {
+        fill_buf(s_left_wing_buf, kWingW, kWingH, kBlack);
+        const float cx = 21.0f;
+        const float cy = 36.0f;
+        const Rgb icon_col = state.wifi_connected ? Rgb{206, 218, 234} : Rgb{86, 98, 114};
+        fill_circle(s_left_wing_buf, kWingW, kWingH, cx, cy, 2.5f, icon_col);
+        for (int arc = 0; arc < 2; ++arc) {
+            const float rad = arc == 0 ? 7.0f : 11.8f;
+            const int segs = 12;
+            for (int s = 0; s < segs; ++s) {
+                const float a0 = (-135.0f + 90.0f * s / segs) * kPi / 180.0f;
+                const float a1 = (-135.0f + 90.0f * (s + 1) / segs) * kPi / 180.0f;
+                draw_capsule_line(s_left_wing_buf, kWingW, kWingH,
+                                  cx + cosf(a0) * rad, cy + sinf(a0) * rad,
+                                  cx + cosf(a1) * rad, cy + sinf(a1) * rad,
+                                  2.0f, icon_col);
+            }
+        }
+    }
+
+    if (s_right_wing_buf != nullptr) {
+        fill_buf(s_right_wing_buf, kWingW, kWingH, kBlack);
+        const Rgb bt_col = state.bluetooth_enabled ? Rgb{94, 138, 245} : Rgb{72, 82, 98};
+        const float cx = 21.0f;
+        const float cy = 42.0f;
+        draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx, cy - 12.0f, cx, cy + 12.0f, 2.2f, bt_col);
+        draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx, cy - 12.0f, cx + 6.5f, cy - 6.0f, 2.0f, bt_col);
+        draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx + 6.5f, cy - 6.0f, cx - 6.0f, cy + 6.0f, 2.0f, bt_col);
+        draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx, cy + 12.0f, cx + 6.5f, cy + 6.0f, 2.0f, bt_col);
+        draw_capsule_line(s_right_wing_buf, kWingW, kWingH, cx + 6.5f, cy + 6.0f, cx - 6.0f, cy - 6.0f, 2.0f, bt_col);
+    }
+}
+
+bool is_nighttime(const State & state, uint8_t target_hour) {
+    if (!state.weather.sun_times_valid) {
+        return target_hour < 6U || target_hour >= 20U;
+    }
+    const uint16_t min_of_day = static_cast<uint16_t>(target_hour) * 60U;
+    return min_of_day < state.weather.sunrise_minute ||
+           min_of_day >= state.weather.sunset_minute;
+}
+
+void draw_weather_bay(const State & state) {
+    if (s_weather_buf == nullptr) return;
+    fill_buf(s_weather_buf, kWeatherBayW, kWeatherBayH, kBlack);
+
+    // 1. Left lunar phase sphere at (17, 14.5), r = 10.5 px.
+    const float moon_cx = 17.0f;
+    const float moon_cy = 14.5f;
+    const float moon_r = 10.5f;
+    const uint8_t phase8 = state.time_valid
+                               ? moon_phase_eighths(state.year, state.month, state.day)
+                               : 3U;
+    const float phase_rad = (static_cast<float>(phase8) / 8.0f) * 2.0f * kPi;
+    const float sun_lx = sinf(phase_rad);
+    const float sun_lz = -cosf(phase_rad);
+
+    for (int32_t y = 2; y <= 27; ++y) {
+        const float ny = (y + 0.5f - moon_cy) / moon_r;
+        for (int32_t x = 5; x <= 29; ++x) {
+            const float nx = (x + 0.5f - moon_cx) / moon_r;
+            const float r2 = nx * nx + ny * ny;
+            if (r2 > 1.08f) continue;
+            const float r = sqrtf(r2);
+            const float cov = fminf(1.0f, fmaxf(0.0f, (1.0f - r) * moon_r + 0.5f));
+            const float nz = sqrtf(fmaxf(0.0f, 1.0f - r2));
+            const float lambert = nx * sun_lx + nz * sun_lz;
+            const float lit = fminf(1.0f, fmaxf(0.0f, lambert * 2.4f + 0.35f));
+            const Rgb dark_side = {52, 58, 66};
+            const Rgb lit_side = {206, 212, 220};
+            blend_px(s_weather_buf, kWeatherBayW, kWeatherBayH, x, y,
+                     lerp_rgb(dark_side, lit_side, lit), cov);
+        }
+    }
+
+    // 2. Center blue-chamfered dark temperature capsule (38..150, y 1..27).
+    fill_chamfer_pill(s_weather_buf, kWeatherBayW, kWeatherBayH, 38.0f, 1.5f, 112.0f, 26.0f, 6.0f, kPillBg);
+    draw_chamfer_pill_outline(s_weather_buf, kWeatherBayW, kWeatherBayH, 38.0f, 1.5f, 112.0f, 26.0f, 6.0f,
+                              2.2f, kBlueInner);
+
+    // 3. Right multi-color weather icon at (170, 15.5).
+    bool wx_valid = state.weather.current_valid;
+    uint8_t wx_code = state.weather.weather_code;
+    uint8_t target_hour = state.time_valid ? state.hour : 14U;
+    if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
+        state.weather.hourly[s_forecast_page - 1].valid) {
+        wx_valid = true;
+        wx_code = state.weather.hourly[s_forecast_page - 1].weather_code;
+        target_hour = state.weather.hourly[s_forecast_page - 1].hour;
+    }
+
+    const float ix = 170.0f;
+    const float iy = 15.5f;
+    if (!wx_valid) {
+        // Muted dashed cloud silhouette when offline.
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, ix - 4.0f, iy + 1.0f, 4.2f, {74, 84, 98});
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, ix + 1.0f, iy - 1.5f, 5.2f, {74, 84, 98});
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, ix + 6.0f, iy + 1.0f, 4.0f, {74, 84, 98});
+        fill_rect_aa(s_weather_buf, kWeatherBayW, kWeatherBayH, ix - 5.0f, iy + 1.0f, 12.0f, 4.2f, {74, 84, 98});
+        return;
+    }
+
+    const bool night = is_nighttime(state, target_hour);
+    const bool storm = (wx_code >= 95);
+    const bool snow = (wx_code >= 71 && wx_code <= 77) || (wx_code >= 85 && wx_code <= 86);
+    const bool rain = (wx_code >= 51 && wx_code <= 67) || (wx_code >= 80 && wx_code <= 82);
+    const bool fog = (wx_code == 45 || wx_code == 48);
+    const bool cloudy = (wx_code == 2 || wx_code == 3);
+
+    auto draw_crescent = [&](float cx, float cy, float cr) {
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, cx, cy, cr, {242, 206, 86});
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, cx + cr * 0.45f,
+                    cy - cr * 0.25f, cr * 0.85f, kBlack);
+    };
+
+    auto draw_sun = [&](float cx, float cy, float cr) {
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, cx, cy, cr, {248, 198, 62});
+        for (int r = 0; r < 8; ++r) {
+            const float a = static_cast<float>(r) * kPi * 0.25f;
+            draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH,
+                              cx + cosf(a) * (cr + 2.0f), cy + sinf(a) * (cr + 2.0f),
+                              cx + cosf(a) * (cr + 4.3f), cy + sinf(a) * (cr + 4.3f),
+                              1.4f, {252, 212, 86});
+        }
+    };
+
+    auto draw_cloud = [&](float cx, float cy, Rgb col) {
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, cx - 5.2f, cy + 1.0f, 4.2f, col);
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, cx + 0.2f, cy - 2.0f, 5.4f, col);
+        fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, cx + 5.8f, cy + 0.8f, 4.1f, col);
+        fill_rect_aa(s_weather_buf, kWeatherBayW, kWeatherBayH, cx - 5.5f, cy + 1.0f, 11.5f, 4.2f, col);
+    };
+
+    if (wx_code <= 1) {
+        if (night) {
+            draw_crescent(ix, iy - 1.0f, 7.2f);
+            fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH, ix + 8.0f, iy - 5.0f, 1.2f, {235, 240, 250});
+        } else {
+            draw_sun(ix, iy, 5.2f);
+        }
+    } else if (cloudy) {
+        if (night) {
+            draw_crescent(ix + 5.0f, iy - 5.5f, 5.0f);
+        } else {
+            draw_sun(ix + 5.5f, iy - 4.5f, 3.8f);
+        }
+        draw_cloud(ix - 1.0f, iy + 1.5f, {168, 178, 192});
+    } else if (fog) {
+        draw_cloud(ix, iy - 2.0f, {146, 158, 172});
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix - 8.0f, iy + 4.5f,
+                          ix + 8.0f, iy + 4.5f, 1.6f, {126, 146, 172});
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix - 6.0f, iy + 8.0f,
+                          ix + 6.0f, iy + 8.0f, 1.6f, {126, 146, 172});
+    } else if (snow) {
+        draw_cloud(ix, iy - 2.5f, {180, 194, 210});
+        for (int f = -1; f <= 1; ++f) {
+            fill_circle(s_weather_buf, kWeatherBayW, kWeatherBayH,
+                        ix + f * 5.0f, iy + 6.5f + (f == 0 ? 1.5f : 0.0f), 1.5f, {172, 228, 255});
+        }
+    } else if (rain) {
+        draw_cloud(ix, iy - 2.5f, {148, 160, 174});
+        for (int d = -1; d <= 1; ++d) {
+            const float dx = ix + d * 4.6f;
+            draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, dx, iy + 4.0f,
+                              dx - 2.2f, iy + 8.5f, 1.5f, {74, 154, 255});
+        }
+    } else if (storm) {
+        if (night) {
+            draw_crescent(ix + 6.0f, iy - 6.5f, 4.4f);
+        }
+        draw_cloud(ix - 1.0f, iy - 2.2f, {144, 156, 170});
+        // Gold lightning bolt.
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix + 1.0f, iy + 1.0f,
+                          ix - 2.0f, iy + 4.8f, 1.9f, {252, 222, 68});
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix - 2.0f, iy + 4.8f,
+                          ix + 1.8f, iy + 5.2f, 1.8f, {252, 222, 68});
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix + 1.8f, iy + 5.2f,
+                          ix - 1.4f, iy + 9.2f, 1.7f, {252, 222, 68});
+        // Accent rain streaks.
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix - 6.5f, iy + 4.5f,
+                          ix - 8.2f, iy + 8.2f, 1.3f, {74, 154, 255});
+        draw_capsule_line(s_weather_buf, kWeatherBayW, kWeatherBayH, ix + 5.8f, iy + 4.5f,
+                          ix + 4.0f, iy + 8.2f, 1.3f, {74, 154, 255});
+    } else {
+        draw_cloud(ix, iy, {160, 172, 186});
+    }
+}
+
+lv_obj_t * make_label(lv_obj_t * parent, const char * text, int32_t x, int32_t y,
+                      int32_t w, int32_t h, const lv_font_t * font,
+                      lv_color_t color, lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
+    lv_obj_t * label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_pos(label, x, y);
+    lv_obj_set_size(label, w, h);
+    lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, color, LV_PART_MAIN);
+    lv_obj_set_style_text_align(label, align, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(label, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+    lv_obj_set_clickable(label, false);
+    return label;
+}
+
+lv_obj_t * make_canvas(lv_obj_t * parent, uint16_t * buf, int32_t x, int32_t y,
+                       int32_t w, int32_t h) {
+    lv_obj_t * canvas = lv_canvas_create(parent);
+    lv_obj_set_pos(canvas, x, y);
+    lv_obj_set_size(canvas, w, h);
+    if (buf != nullptr) {
+        lv_canvas_set_buffer(canvas, buf, w, h, LV_COLOR_FORMAT_RGB565);
+    }
+    lv_obj_set_clickable(canvas, false);
+    return canvas;
+}
+
+void on_face_clicked(lv_event_t *) {
+    toggle_el_backlight();
+}
+
+void refresh_ui() {
+    if (s_root == nullptr) return;
+    const State & st = s_last_state;
+
+    // 1. Update EL aura outline around the LCD bezel.
+    lv_obj_set_hidden(s_el_ring, !s_el_on);
+
+    // 2. Redraw dynamic canvases.
+    draw_lcd_canvas(st);
+    lv_obj_invalidate(s_lcd_canvas);
+
+    draw_wings(st);
+    lv_obj_invalidate(s_left_wing_canvas);
+    lv_obj_invalidate(s_right_wing_canvas);
+
+    draw_weather_bay(st);
+    lv_obj_invalidate(s_weather_canvas);
+
+    // 3. Wing text & surrounding mode cues.
+    if (st.wifi_connected) {
+        char rssi_buf[12];
+        snprintf(rssi_buf, sizeof(rssi_buf), "%d", static_cast<int>(st.wifi_rssi));
+        lv_label_set_text(s_left_wing_label, rssi_buf);
+        lv_obj_set_style_text_color(s_left_wing_label, lv_color_hex(0x6D9DF2), LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_left_wing_label, "--");
+        lv_obj_set_style_text_color(s_left_wing_label, lv_color_hex(0x647082), LV_PART_MAIN);
+    }
+
+    if (s_mode == FaceMode::Clock) {
+        lv_label_set_text(s_mode_top_label, "MODE");
+        lv_label_set_text(s_bottom_left_label, "LIGHT");
+        lv_label_set_text(s_bottom_right_label, "FORECAST");
+    } else if (s_mode == FaceMode::Stopwatch) {
+        lv_label_set_text(s_mode_top_label, "CHRONO");
+        lv_label_set_text(s_bottom_left_label, "LIGHT");
+        lv_label_set_text(s_bottom_right_label,
+                          st.stopwatch_running ? "PAUSE" : "START");
+    } else {
+        lv_label_set_text(s_mode_top_label, "SYSTEM");
+        lv_label_set_text(s_bottom_left_label, "LIGHT");
+        lv_label_set_text(s_bottom_right_label, "FORECAST");
+    }
+
+    // 4. LCD micro-annotations (switched cleanly for Clock / Stopwatch / System + EL color).
+    const lv_color_t lcd_ink = lv_color_hex(s_el_on ? 0x061A22 : 0x181E24);
+    lv_obj_set_style_text_color(s_lcd_badge_label, lcd_ink, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lcd_el_label, lcd_ink, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lcd_humidity_pct_label, lcd_ink, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lcd_col1_tag, lcd_ink, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lcd_col2_tag, lcd_ink, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lcd_col3_tag, lcd_ink, LV_PART_MAIN);
+
+    if (s_el_on) {
+        lv_label_set_text(s_lcd_el_label, "EL");
+    } else {
+        lv_label_set_text(s_lcd_el_label, "");
+    }
+
+    if (s_mode == FaceMode::System) {
+        lv_obj_set_hidden(s_lcd_badge_label, true);
+        lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
+        lv_obj_set_hidden(s_lcd_col1_tag, true);
+        lv_obj_set_hidden(s_lcd_col2_tag, true);
+        lv_obj_set_hidden(s_lcd_col3_tag, true);
+        lv_obj_set_hidden(s_sys_group, false);
+
+        char sys0[36];
+        char sys1[36];
+        char sys2[36];
+        char sys3[36];
+        snprintf(sys0, sizeof(sys0), "ZURICH  47.38N  8.54E  24H C");
+        snprintf(sys1, sizeof(sys1), "WIFI: %s  (%d dBm)",
+                 st.wifi_connected ? "ONLINE" : "OFFLINE",
+                 static_cast<int>(st.wifi_rssi));
+        snprintf(sys2, sizeof(sys2), "WX: %s  WIND %u KM/H",
+                 st.weather.current_valid ? weather_name(st.weather.weather_code) : "--",
+                 st.weather.wind_valid ? static_cast<unsigned>(st.weather.wind_kmh) : 0U);
+        snprintf(sys3, sizeof(sys3), "STOPWATCH: %02lu:%02lu.%02lu  %s",
+                 static_cast<unsigned long>((st.stopwatch_ms / 60000U) % 100U),
+                 static_cast<unsigned long>((st.stopwatch_ms / 1000U) % 60U),
+                 static_cast<unsigned long>((st.stopwatch_ms / 10U) % 100U),
+                 st.stopwatch_running ? "RUN" : "IDLE");
+        lv_label_set_text(s_sys_lines[0], sys0);
+        lv_label_set_text(s_sys_lines[1], sys1);
+        lv_label_set_text(s_sys_lines[2], sys2);
+        lv_label_set_text(s_sys_lines[3], sys3);
+        lv_label_set_text(s_sys_lines[4],
+                          s_el_on ? "EL BACKLIGHT: ON (TAP FACE)" : "A: MODE  B: FCST  TAP: EL");
+        for (int i = 0; i < 5; ++i) {
+            lv_obj_set_style_text_color(s_sys_lines[i], lcd_ink, LV_PART_MAIN);
+        }
+    } else {
+        lv_obj_set_hidden(s_sys_group, true);
+        lv_obj_set_hidden(s_lcd_badge_label, false);
+        lv_obj_set_hidden(s_lcd_col1_tag, false);
+        lv_obj_set_hidden(s_lcd_col2_tag, false);
+        lv_obj_set_hidden(s_lcd_col3_tag, false);
+
+        if (s_mode == FaceMode::Stopwatch) {
+            lv_obj_set_hidden(s_lcd_humidity_pct_label, true);
+            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_12, LV_PART_MAIN);
+            lv_label_set_text(s_lcd_badge_label,
+                              st.stopwatch_running ? "STW RUN" : "STW PAU");
+        } else {
+            lv_obj_set_hidden(s_lcd_humidity_pct_label, false);
+            lv_label_set_text(s_lcd_humidity_pct_label,
+                              (s_forecast_page >= 1) ? "%RN" : "%RH");
+            lv_obj_set_style_text_font(s_lcd_badge_label, &lv_font_montserrat_14, LV_PART_MAIN);
+            lv_label_set_text(s_lcd_badge_label, "24H");
+        }
+
+        lv_label_set_text(s_lcd_col1_tag, "RISE");
+        lv_label_set_text(s_lcd_col2_tag, "SET");
+        if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
+            st.weather.hourly[s_forecast_page - 1].valid) {
+            static const char * kRainTags[3] = {"+3H %", "+6H %", "+12H%"};
+            lv_label_set_text(s_lcd_col3_tag, kRainTags[s_forecast_page - 1]);
+        } else {
+            lv_label_set_text(s_lcd_col3_tag,
+                              (!st.weather.wind_valid && st.weather.precip_valid) ? "RAIN%" : "KM/H");
+        }
+    }
+
+    // 5. Bottom temperature pill readout (always Celsius, shows +3H/+6H/+12H when cycled).
+    char pill_text[20] = "--\xC2\xB0""C";
+    if (s_forecast_page >= 1 && s_forecast_page <= 3) {
+        static const char * kPrefix[3] = {"+3H", "+6H", "+12H"};
+        const HourlyForecast & fc = st.weather.hourly[s_forecast_page - 1];
+        if (fc.valid) {
+            snprintf(pill_text, sizeof(pill_text), "%s %d\xC2\xB0""C",
+                     kPrefix[s_forecast_page - 1],
+                     static_cast<int>(lroundf(fc.temperature_c)));
+        } else {
+            snprintf(pill_text, sizeof(pill_text), "%s --\xC2\xB0""C",
+                     kPrefix[s_forecast_page - 1]);
+        }
+    } else if (st.weather.current_valid) {
+        snprintf(pill_text, sizeof(pill_text), "%d\xC2\xB0""C",
+                 static_cast<int>(lroundf(st.weather.temperature_c)));
+    }
+    lv_label_set_text(s_temp_pill_label, pill_text);
+    lv_obj_set_style_text_color(
+        s_temp_pill_label,
+        (s_forecast_page >= 1) ? lv_color_hex(0x64B5F6) : lv_color_hex(0x4C8CF5),
+        LV_PART_MAIN);
+}
+
+}  // namespace
+
+void create(lv_obj_t * parent) {
+    s_root = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_root);
+    lv_obj_set_pos(s_root, 0, 0);
+    lv_obj_set_size(s_root, kFaceSize, kFaceSize);
+    lv_obj_set_style_bg_color(s_root, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_scrollable(s_root, false);
+    lv_obj_set_clickable(s_root, true);
+    lv_obj_add_event_cb(s_root, on_face_clicked, LV_EVENT_CLICKED, nullptr);
+
+    if (s_chrome_buf == nullptr) {
+        s_chrome_buf = alloc_rgb565_buffer(kFaceSize, kFaceSize);
+    }
+    if (s_lcd_buf == nullptr) {
+        s_lcd_buf = alloc_rgb565_buffer(kLcdCanvasW, kLcdCanvasH);
+    }
+    if (s_left_wing_buf == nullptr) {
+        s_left_wing_buf = alloc_rgb565_buffer(kWingW, kWingH);
+    }
+    if (s_right_wing_buf == nullptr) {
+        s_right_wing_buf = alloc_rgb565_buffer(kWingW, kWingH);
+    }
+    if (s_weather_buf == nullptr) {
+        s_weather_buf = alloc_rgb565_buffer(kWeatherBayW, kWeatherBayH);
+    }
+
+    draw_chrome_canvas();
+    s_chrome_canvas = make_canvas(s_root, s_chrome_buf, 0, 0, kFaceSize, kFaceSize);
+
+    // Electroluminescent outer cyan glow ring around LCD when EL is on.
+    s_el_ring = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_el_ring);
+    lv_obj_set_pos(s_el_ring, kLcdOuterX - 2, kLcdOuterY - 2);
+    lv_obj_set_size(s_el_ring, kLcdOuterW + 4, kLcdOuterH + 4);
+    lv_obj_set_style_radius(s_el_ring, 14, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_el_ring, 3, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_el_ring, lv_color_hex(0x52EBF6), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_el_ring, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_clickable(s_el_ring, false);
+    lv_obj_set_hidden(s_el_ring, true);
+
+    s_lcd_canvas =
+        make_canvas(s_root, s_lcd_buf, kLcdCanvasX, kLcdCanvasY, kLcdCanvasW, kLcdCanvasH);
+    s_left_wing_canvas =
+        make_canvas(s_root, s_left_wing_buf, kLeftWingX, kWingY, kWingW, kWingH);
+    s_right_wing_canvas =
+        make_canvas(s_root, s_right_wing_buf, kRightWingX, kWingY, kWingW, kWingH);
+    s_weather_canvas = make_canvas(s_root, s_weather_buf, kWeatherBayX, kWeatherBayY,
+                                   kWeatherBayW, kWeatherBayH);
+
+    // Top canopy CASIO label (F-91W gold italicized wordmark is painted on s_chrome_canvas).
+    lv_obj_t * casio_label = make_label(s_root, "CASIO", 146, 42, 96, 26,
+                                        &lv_font_montserrat_20,
+                                        lv_color_hex(0xF6F8FA), LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_text_letter_space(casio_label, 2, LV_PART_MAIN);
+
+    // Sub-canopy & lower action cues.
+    s_mode_top_label = make_label(s_root, "MODE", 110, 84, 98, 18,
+                                  &lv_font_montserrat_14,
+                                  lv_color_hex(0xE0E5EC), LV_TEXT_ALIGN_LEFT);
+    s_brand_right_label = make_label(s_root, "ZURICH", 280, 83, 94, 18,
+                                     &lv_font_montserrat_14,
+                                     lv_color_hex(0x8E99A8), LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_text_letter_space(s_brand_right_label, 1, LV_PART_MAIN);
+
+    s_left_wing_label = make_label(s_root, "--", kLeftWingX, kWingY + 48, kWingW, 16,
+                                   &lv_font_montserrat_12,
+                                   lv_color_hex(0x6D9DF2), LV_TEXT_ALIGN_CENTER);
+
+    s_bottom_left_label = make_label(s_root, "LIGHT", 110, 368, 86, 18,
+                                     &lv_font_montserrat_14,
+                                     lv_color_hex(0xD8E0EA), LV_TEXT_ALIGN_LEFT);
+    s_bottom_right_label = make_label(s_root, "FORECAST", 268, 368, 90, 18,
+                                      &lv_font_montserrat_14,
+                                      lv_color_hex(0xD8E0EA), LV_TEXT_ALIGN_RIGHT);
+
+    // Inside LCD overlays (recolored live for EL glow & hidden cleanly in System mode).
+    s_lcd_humidity_pct_label =
+        make_label(s_root, "%RH", kLcdCanvasX + 123, kLcdCanvasY + 9, 36, 14,
+                   &lv_font_montserrat_12, lv_color_hex(0x181E24), LV_TEXT_ALIGN_LEFT);
+    s_lcd_badge_label =
+        make_label(s_root, "24H", kLcdCanvasX + 224, kLcdCanvasY + 59, 78, 16,
+                   &lv_font_montserrat_14, lv_color_hex(0x181E24), LV_TEXT_ALIGN_RIGHT);
+    s_lcd_el_label =
+        make_label(s_root, "", kLcdCanvasX + 240, kLcdCanvasY + 78, 62, 14,
+                   &lv_font_montserrat_12, lv_color_hex(0x181E24), LV_TEXT_ALIGN_RIGHT);
+
+    s_lcd_col1_tag =
+        make_label(s_root, "RISE", kLcdCanvasX + 34, kLcdCanvasY + 183, 62, 14,
+                   &lv_font_montserrat_12, lv_color_hex(0x181E24), LV_TEXT_ALIGN_CENTER);
+    s_lcd_col2_tag =
+        make_label(s_root, "SET", kLcdCanvasX + 114, kLcdCanvasY + 183, 62, 14,
+                   &lv_font_montserrat_12, lv_color_hex(0x181E24), LV_TEXT_ALIGN_CENTER);
+    s_lcd_col3_tag =
+        make_label(s_root, "KM/H", kLcdCanvasX + 214, kLcdCanvasY + 183, 54, 14,
+                   &lv_font_montserrat_12, lv_color_hex(0x181E24), LV_TEXT_ALIGN_CENTER);
+
+    // System diagnostics container inside LCD middle band.
+    s_sys_group = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_sys_group);
+    lv_obj_set_pos(s_sys_group, kLcdCanvasX + 12, kLcdCanvasY + 62);
+    lv_obj_set_size(s_sys_group, kLcdCanvasW - 24, 134);
+    lv_obj_set_style_bg_opa(s_sys_group, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_clickable(s_sys_group, false);
+    lv_obj_set_hidden(s_sys_group, true);
+    for (int i = 0; i < 5; ++i) {
+        s_sys_lines[i] = make_label(s_sys_group, "", 0, i * 26, kLcdCanvasW - 24, 20,
+                                    &lv_font_montserrat_14, lv_color_hex(0x181E24),
+                                    LV_TEXT_ALIGN_LEFT);
+    }
+
+    // Temperature pill text over the dark chamfered bottom capsule.
+    s_temp_pill_label = make_label(s_root, "--\xC2\xB0""C", kWeatherBayX + 40,
+                                   kWeatherBayY + 5, 108, 18,
+                                   &lv_font_montserrat_16,
+                                   lv_color_hex(0x4C8CF5), LV_TEXT_ALIGN_CENTER);
+
+    s_mode = FaceMode::Clock;
+    s_forecast_page = 0;
+    s_el_on = false;
+    s_has_state = false;
+    set_state(State{});
+}
+
+void set_state(const State & state) {
+    s_last_state = state;
+    s_has_state = true;
+    refresh_ui();
+}
+
+void cycle_mode() {
+    switch (s_mode) {
+        case FaceMode::Clock: s_mode = FaceMode::Stopwatch; break;
+        case FaceMode::Stopwatch: s_mode = FaceMode::System; break;
+        case FaceMode::System: s_mode = FaceMode::Clock; break;
+    }
+    if (s_has_state) refresh_ui();
+}
+
+FaceMode current_mode() {
+    return s_mode;
+}
+
+void cycle_forecast_page() {
+    s_forecast_page = static_cast<uint8_t>((s_forecast_page + 1U) % 4U);
+    if (s_has_state) refresh_ui();
+}
+
+uint8_t current_forecast_page() {
+    return s_forecast_page;
+}
+
+void set_el_backlight(bool on) {
+    if (s_el_on == on) return;
+    s_el_on = on;
+    if (s_has_state) refresh_ui();
+}
+
+void toggle_el_backlight() {
+    s_el_on = !s_el_on;
+    if (s_has_state) refresh_ui();
+}
+
+bool el_backlight_active() {
+    return s_el_on;
+}
+
+}  // namespace ui
+}  // namespace watch

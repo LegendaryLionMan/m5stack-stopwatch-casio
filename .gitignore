@@ -1,0 +1,7 @@
+.pio/
+.playwright-mcp/
+include/watch_config.h
+sim_save.json
+sim_save_backup.json
+watch_face.bmp
+*.tmp

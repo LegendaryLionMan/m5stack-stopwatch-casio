@@ -1,0 +1,12 @@
+#pragma once
+
+// Keep personal network and location details local to watch_config.h.
+#define WATCH_WIFI_SSID ""
+#define WATCH_WIFI_PASSWORD ""
+
+// Set these to valid coordinates to enable Open-Meteo weather and sun times.
+#define WATCH_LATITUDE 999.0
+#define WATCH_LONGITUDE 999.0
+
+// POSIX TZ string. This default observes Central European daylight saving time.
+#define WATCH_TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"
