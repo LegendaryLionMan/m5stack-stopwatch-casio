@@ -1,5 +1,7 @@
 .pio/
 .playwright-mcp/
+__pycache__/
+*.pyc
 include/watch_config.h
 sim_save.json
 sim_save_backup.json

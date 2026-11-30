@@ -9,20 +9,26 @@ The face renders a full-screen pure-black dial with an electric cobalt-blue cham
 
 See [AGENTS.md](AGENTS.md) when cloning this repository as an **AI-ready template** for new M5Stack StopWatch apps, and [quick-reference.html](quick-reference.html) for the dedicated all-in-one wearer hub (printable **Quick Reference Card**, **Web Serial / Wi-Fi Watch Configurator**, and **Live Telemetry & Logs Console**). Developer build, architecture, provisioning APIs, and flashing workflows live below.
 
+## Visual QA gallery
+
+| Clock | Stopwatch (EL Backlight) | Timer | AMOLED AOD |
+| :---: | :---: | :---: | :---: |
+| ![Clock](qa_screenshots/01_connected.png) | ![Stopwatch EL](qa_screenshots/03_stopwatch_el.png) | ![Timer](qa_screenshots/04_timer.png) | ![AOD](qa_screenshots/06_aod_dim.png) |
+
 ## Project structure
 
 - `AGENTS.md`: top-level template guide for coding AI agents (hardware invariants, reusable vs app layers, mandatory verification loop).
 - `src/app/watch_app.h`: clean reusable `WatchApp` lifecycle interface (`on_start`, `on_tick`, `on_button`, `on_touch`, `on_shake`, `on_sleep`, `on_wake`, `on_exit`) for future swipe carousels and launchers.
 - `src/watch/watch_state.h`, `src/watch/watch_state.cpp`: date/time validation, lunar phase math, WMO weather code labels, Open-Meteo JSON parser (`current`, `hourly`, `daily`), `ChronoSession` lap/bullseye helpers, `CountdownTimer`, Daily Alarm & Quiet-Hours math, 24-entry RAM `LogRing`, and `WatchConfig` JSON serializer/validator with password masking.
-- `src/ui/watch_face.h`, `src/ui/watch_face.cpp`: LVGL 9 PSRAM-backed `468×468` Casio F-91W hybrid chrome with precomputed edge normals, cached static ghost/bevel layer (`s_lcd_static_buf`), `6.6 KB` partial invalidation for smooth sub-second updates, dirty-cached wings/lunar bay, Daily Alarm, Chrono + Laps, Timer, System subpages, AMOLED dim AOD screen, `"CASIo"` segment test, and EL glow.
+- `src/ui/watch_face.h`, `src/ui/watch_face.cpp`: LVGL 9 PSRAM-backed `468×468` Casio F-91W hybrid chrome with precomputed edge normals, boot-prebaked Normal/EL static backdrop pool (`s_lcd_static_pool`), pre-rasterized PSRAM `0–9`/`-`/` ` hero+sec digit sprite cache (`DigitSpriteCache`), selective `-O2` hot rasterizers (`WATCH_HOT_FN`), multi-rect even-aligned `PartialRectList` invalidation (`MM:SS`, colon, `sec`/`cs`, Row-4 bar blocks), unchanged-label/style skip (`compute_outer_ui_sig` + `UiStyleCache`), dirty-cached wings/lunar bay, Daily Alarm, Chrono + Laps, Timer, System subpages, AMOLED dim AOD screen, `"CASIo"` segment test, and EL glow.
 - `src/hw/device_display.h`, `src/hw/device_display.cpp`: StopWatch internal I2C (`SDA 47` / `SCL 48`), `M5IOE1` panel power pins (`gpio4`, `gpio5`, `gpio8`), `M5Unified`, PSRAM/internal LVGL draw buffers, flush, and touch input.
 - `src/hw/device_feedback.h`, `src/hw/device_feedback.cpp`: non-blocking `M5IOE1` vibration haptics, `ES8311` + `AW8737A` speaker tone sequencer (classic piezo + 8-bit chiptune fanfares), and `BMI270` 22 Hz wrist-raise tilt detector, double-impulse shake detector, and cadence-filtered step counter.
 - `src/hw/device_power.h`, `src/hw/device_power.cpp`: `M5PM1` battery/VBUS voltage & charging telemetry, adaptive `80/240 MHz` CPU clock control, and USB-safe `esp_light_sleep_start()` waking on `GPIO 1/2` buttons or armed Alarm RTC timer.
 - `src/hw/device_storage.h`, `src/hw/device_storage.cpp`: NVS `Preferences` runtime persistence (`casio_cfg`) layered cleanly over `watch_config.h` defaults (`WATCH_DEFAULT_CITY`), 3-strike boot-loop Safe Mode guard (`casio_boot`), and `esp_core_dump` flash summary inspection/erasure.
 - `src/hw/device_portal.h`, `src/hw/device_portal.cpp`: always-on `115200 baud` USB JSON line protocol (`@JSON:{...}` replies) plus on-demand SoftAP captive portal (`WATCH_AP_PREFIX` / `192.168.4.1`) and CORS REST API (`/api/status`, `/api/config`, `/api/logs`, `/api/scan`, `/api/action`).
-- `src/main_esp32.cpp`: ESP32-S3 firmware orchestrator featuring instant `wasPressed()` / short-release input handlers, Row-3 touch quick actions, BLE disabled (`~252 KB` idle DRAM), Core-0 background Open-Meteo HTTPS tasks + SNTP-gated 5-minute Wi-Fi bursts, `M5PM1` telemetry (`getBatteryVoltage`, `getVBUSVoltage`, `isCharging`), adaptive `80/240 MHz` CPU scaling, CO5300 AOD, and USB-safe battery `esp_light_sleep_start()` waking on `GPIO 1`/`2`.
+- `src/main_esp32.cpp`: ESP32-S3 firmware orchestrator featuring 1 KB HWCDC serial buffers, instant `wasPressed()` / short-release input handlers, Row-3 touch quick actions, BLE disabled (`~250 KB` idle DRAM), Core-0 background Open-Meteo HTTPS tasks + SNTP-gated 5-minute Wi-Fi bursts, `M5PM1` telemetry (`getBatteryVoltage`, `getVBUSVoltage`, `isCharging`), adaptive `80/240 MHz` CPU scaling, `lv_timer_handler()` adaptive idle/AOD loop yield, CO5300 AOD, and USB-safe battery `esp_light_sleep_start()` waking on `GPIO 1`/`2`.
 - `src/main_native.cpp`: SDL2 simulator (`--qa-tests`, `--qa-shots`, live GUI).
-- `include/watch_config.h.example`, `include/open_meteo_root_ca.h`, `include/esp32/lv_conf.h`, `include/native/lv_conf.h`, `include/perf_bench.h`: configuration, CA cert, and compile-time gated microsecond benchmark hooks (`STOPWATCH_BENCH=0` in release).
+- `include/watch_config.h.example`, `include/open_meteo_root_ca.h`, `include/esp32/lv_conf.h`, `include/esp32/lv_attr_esp32.h`, `include/native/lv_conf.h`, `include/perf_bench.h`: configuration, CA cert, trimmed LVGL RGB565/A8 formats + IRAM hot handler attributes (`lv_attr_esp32.h`), and compile-time gated microsecond benchmark hooks (`STOPWATCH_BENCH=0` in release).
 - `src/hw/perf_bench.cpp` and `tools/bench_hw.py`: on-device `esp_timer_get_time()` A/B profiler (active only on `m5stack-stopwatch-bench`) and automated `COM` port benchmark runner (`idle_clock`, `chrono_running`, `mode_el_burst`).
 - `tools/qa_native.ps1` and `qa_screenshots/`: deterministic visual QA runner and checked-in PNG references.
 
@@ -106,3 +112,7 @@ Open `quick-reference.html` in Chrome or Edge to configure the watch interactive
 - **USB Web Serial** (`115200 baud`): send `{"cmd":"ping"}`, `{"cmd":"get_config"}`, `{"cmd":"set_config",...}`, `{"cmd":"get_status"}`, `{"cmd":"get_logs"}`, `{"cmd":"action","name":"beep"}` — responses arrive as `@JSON:{...}`.
 - **SoftAP / Wi-Fi Portal**: hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to toggle the `CASIO-SW-XXXX` hotspot (`http://192.168.4.1`) or browse its local Wi-Fi IP (`GET/POST /api/config`, `/api/status`, `/api/logs`, `/api/action`).
 - **Local Compile Fallback**: copy `include/watch_config.h.example` to `include/watch_config.h` (`WATCH_WIFI_SSID`, `WATCH_WIFI_PASSWORD`, `WATCH_LATITUDE`, `WATCH_LONGITUDE`, `WATCH_TIMEZONE`). Keep personal secrets out of git history; `Preferences` NVS keys (`casio_cfg`) override compile defaults once saved.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
