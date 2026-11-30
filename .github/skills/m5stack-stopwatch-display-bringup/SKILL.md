@@ -45,11 +45,15 @@ its flush callback.
   without OPI PSRAM, `M5GFX` logs a direct-drawing warning and large panel
   buffers fail to allocate.
 - After `M5.begin()`, read `M5.Display.width()` and `M5.Display.height()` and
-  pass those exact values to `lv_display_create()`. Center the `466 × 466` UI
-  face inside the `468 × 468` panel rather than shrinking `lv_display_create()`.
-- Use LVGL v9 APIs with `LV_COLOR_FORMAT_RGB565` (`include/esp32/lv_conf.h`)
-  and two partial buffers of 48 lines each. Allocate from PSRAM first
-  (`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`), falling back to internal 8-bit RAM.
+  pass those exact values (`468 × 468`) to `lv_display_create()`. Design the UI
+  face at `468 × 468` (matching the native SDL preview) rather than hardcoding
+  shrunk bounds.
+- Use LVGL v9 APIs with `LV_COLOR_FORMAT_RGB565` and `#define LV_DEF_REFR_PERIOD 16`
+  (`include/esp32/lv_conf.h` & `include/native/lv_conf.h`), with two partial
+  buffers of 48 lines each. Allocate from PSRAM first (`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`),
+  falling back to internal 8-bit RAM (`~252 KB` free DRAM idle leaves headroom if
+  moving smaller `24–32` line buffers to `MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL` later).
+- Keep `lv_obj_invalidate_area()` partial redraw rectangles on **even `CO5300` coordinates** (`x1`, `y1`, width, height) for glitch-free sub-second refreshes.
 - In the flush callback, send the RGB565 area via
   `M5.Display.pushImage(..., reinterpret_cast<const lgfx::rgb565_t *>(pixels))`
   and call `lv_display_flush_ready()` on every flush.
@@ -67,7 +71,7 @@ Build the hardware target, flash it, and verify both:
 
 1. Serial reports `[boot] reset_reason=...`, IO expander detection, the
    `468 × 468` panel dimensions, `First LVGL flush reached the StopWatch display.`,
-   and recurring `[casio]` loop diagnostics with non-zero brightness.
+   and recurring `[casio]` loop diagnostics (`dram=...`, `psram=...`, `cpu=...`, `bat=...`).
 2. The physical screen visibly renders after a cold power cycle.
 
 The first condition confirms only that software reached the display driver. It

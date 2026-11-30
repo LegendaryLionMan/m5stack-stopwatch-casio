@@ -17,8 +17,8 @@ Use this skill whenever creating or updating user-facing manuals, Quick Referenc
 ## 2. All-in-One 3-Tab Hub Structure
 
 1. **Tab 1 — Quick Reference Card (`QRC`, Print-First Default)**:
-   - Interactive / annotated bezel-free `468×468` dial diagram (`<svg viewBox="0 0 640 480">` overlaying `qa_screenshots/01_connected.png` cleanly, with leader lines pointing to Battery + Charging bolt, Chime bell icon, Humidity/Rain/Wall clock, Hero HH:MM:SS, Sunrise/Sunset/Wind/Lap/Preset row, 24-block Progress Bar, Wi-Fi RSSI, Steps/IMU, Moon Phase & Forecast pill).
-   - Clear physical button & gesture cards: Left button (`MODE`), Right button (`Click` / `Double-Click` / `Hold` per Mode), Touch screen (`EL Backlight` / `Dismiss Alarm`), Wrist Tilt-Wake & Shake-Lap.
+   - Interactive / annotated bezel-free `468×468` dial diagram (`<svg viewBox="0 0 840 490">` framing `qa_screenshots/01_connected.png` cleanly between left/right callout columns, with leader lines pointing to Battery + Charging bolt, Chime bell icon, Humidity/Rain/Wall clock, Hero HH:MM:SS, Sunrise/Sunset/Wind/Lap/Preset row, 24-block Progress Bar, Wi-Fi RSSI, Steps/IMU, Moon Phase & Forecast pill).
+   - Clear physical button & gesture cards matching the low-latency firmware: Left button (`MODE`), Right button (`Instant Press` / `Tap` / `Hold` per Mode — never slow multi-click descriptions), Touchscreen (`EL Backlight` + `Row-3 Quick Band` for Lap/Reset/Alarm adjust + `Silence`), Wrist Tilt-Wake, Shake-Lap, and battery-saving radio notes in plain language (no CPU/DMA/PSRAM jargon).
    - Clean `@media print` CSS that hides navigation/interactive buttons and lays out the QRC on a crisp single page!
 
 2. **Tab 2 — Live Watch Setup Hub**:

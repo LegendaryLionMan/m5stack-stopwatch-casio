@@ -39,8 +39,7 @@ power cycling or flashing.
   `platformio.ini`; `CO5300` panel rendering depends on OPI PSRAM.
 - `M5Unified did not initialize a display panel` / `Display setup failed; stopping before UI startup`:
   a required setup step failed and firmware halted safely before creating UI.
-- `[casio] ... brightness=0`: panel power succeeded, but backlight/brightness
-  register was zeroed (`M5.Display.setBrightness(160)` sets visible output).
+- Zero panel brightness / stuck AOD: check `M5.Display.getBrightness()` (normal active brightness is `160–255`, AOD is `28`) and verify `[casio] ... aod=off` in serial heartbeats rather than accidentally remaining dimmed.
 - `[boot] reset_reason=panic/exception`: the prior boot crashed; capture the
   ESP-IDF panic/backtrace printed before reboot. Watchdog resets (`interrupt-watchdog`,
   `task-watchdog`, `watchdog`) and `brownout` are reported separately.
