@@ -55,13 +55,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
 In the interactive simulator:
 
 - **A** (Left button): cycle mode (`CLOCK` → `ALARM` → `CHRONO` → `TIMER` → `SYSTEM`).
-- **B** (Right button): context action (Forecast / Alarm ON-OFF / Chrono Start-Pause / Timer Start-Pause / System Subpage `1/3 -> 2/3 -> 3/3`).
+- **B** (Right button): instant Chrono/Timer Start-Pause (`0 ms` press trigger) or Forecast / Alarm ON-OFF / System Subpage `1/3 -> 2/3 -> 3/3`.
 - **S**: cycle Alarm minutes +5m (Alarm), record/cycle Chrono Lap Split (Chrono), or cycle Timer Preset (Timer).
 - **R**: cycle Alarm hour +1h (Alarm) or reset Stopwatch / Timer.
-- **Click / Touch** (or **L**): toggle Casio EL cyan backlight.
+- **Click / Touch** (or **L**): toggle Casio EL cyan backlight (on ESP32 hardware, tapping the lower Row-3 telemetry band also triggers Chrono Laps, Timer Reset, and Alarm `+1H`/`+5M`).
 - **O**: toggle simulated AMOLED Always-On Display (AOD) preview.
 - **P**: capture `watch_face.bmp` in the working directory.
 - **Esc**: quit the simulator.
+
+On ESP32 hardware, **Bluetooth is disabled** and **Wi-Fi wakes every 5 minutes** in a non-blocking background burst (NTP + Open-Meteo sync on Core 0) before turning the radio off between updates.
 
 When intentionally changing `src/ui/watch_face.cpp`, inspect regenerated
 captures at 1:1 scale first, then update checked-in PNG references and verify:

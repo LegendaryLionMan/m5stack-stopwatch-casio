@@ -73,9 +73,52 @@ constexpr Rgb kLcdBevelElLight = {144, 245, 252};
 
 uint16_t * s_chrome_buf = nullptr;
 uint16_t * s_lcd_buf = nullptr;
+uint16_t * s_lcd_static_buf = nullptr;
 uint16_t * s_left_wing_buf = nullptr;
 uint16_t * s_right_wing_buf = nullptr;
 uint16_t * s_weather_buf = nullptr;
+void (*s_row3_tap_cb)(bool right_side) = nullptr;
+
+bool s_lcd_static_valid = false;
+FaceMode s_lcd_static_mode = FaceMode::Clock;
+bool s_lcd_static_el = false;
+
+struct LcdFastKey {
+    bool valid = false;
+    FaceMode mode = FaceMode::Clock;
+    bool el_on = false;
+    bool aod = false;
+    bool seg_test = false;
+    bool time_valid = false;
+    bool stw_run = false;
+    bool tmr_run = false;
+    uint8_t hour = 0;
+    uint8_t minute = 0;
+    uint8_t weekday = 0;
+    uint8_t day = 0;
+    uint8_t bat_pct = 0;
+    bool bat_valid = false;
+    bool bat_chg = false;
+    uint8_t forecast_page = 0;
+    bool bell = false;
+    bool alarm_en = false;
+    uint8_t alarm_h = 0;
+    uint8_t alarm_m = 0;
+    bool alarm_ring = false;
+    bool quiet_h = false;
+    bool timer_fin = false;
+    uint8_t timer_preset = 0;
+    uint8_t lap_count = 0;
+    uint8_t lap_view = 0;
+    uint32_t lap_ms = 0;
+    uint8_t bar_blocks = 0;
+    bool bar_lit = false;
+    char big[4] = {};
+    bool colon = false;
+    char sec[2] = {};
+    uint32_t wx_key = 0;
+};
+LcdFastKey s_prev_lcd;
 
 lv_obj_t * s_root = nullptr;
 lv_obj_t * s_chrome_canvas = nullptr;
@@ -176,8 +219,14 @@ void fill_buf(uint16_t * buf, int32_t w, int32_t h, Rgb color) {
     if (buf == nullptr) return;
     const uint16_t px = pack_rgb(color);
     const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
-    for (size_t i = 0; i < count; ++i) {
-        buf[i] = px;
+    const uint32_t px2 = (static_cast<uint32_t>(px) << 16) | px;
+    uint32_t * dst32 = reinterpret_cast<uint32_t *>(buf);
+    const size_t pairs = count >> 1;
+    for (size_t i = 0; i < pairs; ++i) {
+        dst32[i] = px2;
+    }
+    if ((count & 1U) != 0U) {
+        buf[count - 1] = px;
     }
 }
 
@@ -332,50 +381,79 @@ void draw_poly_outline(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
 
 void fill_convex_poly(uint16_t * buf, int32_t w, int32_t h, const PointF * pts,
                       size_t count, Rgb color, float alpha = 1.0f) {
-    if (count < 3) return;
+    if (buf == nullptr || count < 3 || count > 16 || alpha <= 0.0f) return;
     float min_x = pts[0].x;
     float max_x = pts[0].x;
     float min_y = pts[0].y;
     float max_y = pts[0].y;
-    for (size_t i = 1; i < count; ++i) {
+    float cent_x = 0.0f;
+    float cent_y = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
         if (pts[i].x < min_x) min_x = pts[i].x;
         if (pts[i].x > max_x) max_x = pts[i].x;
         if (pts[i].y < min_y) min_y = pts[i].y;
         if (pts[i].y > max_y) max_y = pts[i].y;
+        cent_x += pts[i].x;
+        cent_y += pts[i].y;
     }
-    const int32_t ix0 = static_cast<int32_t>(floorf(min_x - 1.0f));
-    const int32_t ix1 = static_cast<int32_t>(ceilf(max_x + 1.0f));
-    const int32_t iy0 = static_cast<int32_t>(floorf(min_y - 1.0f));
-    const int32_t iy1 = static_cast<int32_t>(ceilf(max_y + 1.0f));
+    const float inv_n = 1.0f / static_cast<float>(count);
+    cent_x *= inv_n;
+    cent_y *= inv_n;
+
+    // Precompute outward unit normals once per polygon (zero sqrtf in pixel loop).
+    float nx[16];
+    float ny[16];
+    for (size_t i = 0; i < count; ++i) {
+        const PointF & a = pts[i];
+        const PointF & b = pts[(i + 1) % count];
+        const float ex = b.x - a.x;
+        const float ey = b.y - a.y;
+        const float len = sqrtf(ex * ex + ey * ey);
+        if (len <= 1e-6f) {
+            nx[i] = 0.0f;
+            ny[i] = 0.0f;
+            continue;
+        }
+        float ux = -ey / len;
+        float uy = ex / len;
+        if (ux * (cent_x - a.x) + uy * (cent_y - a.y) > 0.0f) {
+            ux = -ux;
+            uy = -uy;
+        }
+        nx[i] = ux;
+        ny[i] = uy;
+    }
+
+    int32_t ix0 = static_cast<int32_t>(floorf(min_x - 1.0f));
+    int32_t ix1 = static_cast<int32_t>(ceilf(max_x + 1.0f));
+    int32_t iy0 = static_cast<int32_t>(floorf(min_y - 1.0f));
+    int32_t iy1 = static_cast<int32_t>(ceilf(max_y + 1.0f));
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 >= w) ix1 = w - 1;
+    if (iy1 >= h) iy1 = h - 1;
+
+    const uint16_t solid_px = pack_rgb(color);
+    const bool opaque = (alpha >= 0.995f);
 
     for (int32_t py = iy0; py <= iy1; ++py) {
-        if (py < 0 || py >= h) continue;
         const float cy = py + 0.5f;
+        uint16_t * row = buf + py * w;
         for (int32_t px = ix0; px <= ix1; ++px) {
-            if (px < 0 || px >= w) continue;
             const float cx = px + 0.5f;
-            float max_signed_edge = -1e9f;
-            float min_edge_dist = 1e9f;
-            // Signed distance assuming consistent winding (CCW or CW): compute via edge cross + winding.
-            bool all_pos = true;
-            bool all_neg = true;
+            float max_d = -1e9f;
             for (size_t i = 0; i < count; ++i) {
-                const PointF & a = pts[i];
-                const PointF & b = pts[(i + 1) % count];
-                const float ex = b.x - a.x;
-                const float ey = b.y - a.y;
-                const float cross = ex * (cy - a.y) - ey * (cx - a.x);
-                if (cross < 0.0f) all_pos = false;
-                if (cross > 0.0f) all_neg = false;
-                const float d = point_segment_dist(cx, cy, a.x, a.y, b.x, b.y);
-                if (d < min_edge_dist) min_edge_dist = d;
+                const float d = nx[i] * (cx - pts[i].x) + ny[i] * (cy - pts[i].y);
+                if (d > max_d) max_d = d;
             }
-            const bool inside = all_pos || all_neg;
-            max_signed_edge = inside ? -min_edge_dist : min_edge_dist;
-            if (max_signed_edge <= -0.5f) {
-                blend_px(buf, w, h, px, py, color, alpha);
-            } else if (max_signed_edge < 0.5f) {
-                blend_px(buf, w, h, px, py, color, (0.5f - max_signed_edge) * alpha);
+            if (max_d <= -0.5f) {
+                if (opaque) {
+                    row[px] = solid_px;
+                } else {
+                    blend_px(buf, w, h, px, py, color, alpha);
+                }
+            } else if (max_d < 0.5f) {
+                blend_px(buf, w, h, px, py, color, (0.5f - max_d) * alpha);
             }
         }
     }
@@ -854,9 +932,71 @@ void draw_mini_3digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
     }
 }
 
-void draw_lcd_canvas(const State & state) {
-    if (s_lcd_buf == nullptr) return;
+void ensure_lcd_static_backdrop(FaceMode mode, bool el_on) {
+    if (s_lcd_static_buf == nullptr) return;
+    if (s_lcd_static_valid && s_lcd_static_mode == mode && s_lcd_static_el == el_on) {
+        return;
+    }
+    const Rgb bg = el_on ? kLcdBgEl : kLcdBgNormal;
+    const Rgb ink = el_on ? kLcdInkEl : kLcdInkNormal;
+    const Rgb ghost = el_on ? kLcdGhostEl : kLcdGhostNormal;
+    const Rgb bev_dark = el_on ? kLcdBevelElDark : kLcdBevelDark;
+    const Rgb bev_light = el_on ? kLcdBevelElLight : kLcdBevelLight;
+
+    fill_buf(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, bg);
+    fill_rect_aa(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 0.0f, 0.0f,
+                 static_cast<float>(kLcdCanvasW), 3.0f, bev_dark, 0.45f);
+    fill_rect_aa(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 0.0f,
+                 static_cast<float>(kLcdCanvasH - 3), static_cast<float>(kLcdCanvasW),
+                 3.0f, bev_light, 0.55f);
+
+    if (mode == FaceMode::System) {
+        draw_capsule_line(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 56.0f, 300.0f, 56.0f,
+                          1.6f, ink, 0.55f);
+    } else {
+        if (mode == FaceMode::Clock) {
+            draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 58.0f, 10.0f, 12.0f, 40.0f, 3.2f,
+                            0x00, true, ink, ghost, 0.65f);
+        }
+        const float big_w = 47.0f;
+        const float big_h = 84.0f;
+        const float big_t = 9.0f;
+        const float big_y = 58.0f;
+        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, big_y, big_w, big_h, big_t,
+                        0x00, true, ink, ghost, 1.05f);
+        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 64.0f, big_y, big_w, big_h, big_t,
+                        0x00, true, ink, ghost, 1.05f);
+        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 131.0f, big_y, big_w, big_h, big_t,
+                        0x00, true, ink, ghost, 1.05f);
+        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 185.0f, big_y, big_w, big_h, big_t,
+                        0x00, true, ink, ghost, 1.05f);
+
+        const float sec_w = 27.0f;
+        const float sec_h = 44.0f;
+        const float sec_t = 5.0f;
+        const float sec_y = big_y + big_h - sec_h;
+        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
+                        0x00, true, ink, ghost, 0.9f);
+        draw_7seg_digit(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
+                        0x00, true, ink, ghost, 0.9f);
+    }
+
+    for (int b = 0; b < 24; ++b) {
+        const float bx = 10.0f + static_cast<float>(b) * 12.2f;
+        stroke_round_rect(s_lcd_static_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+                          0.6f, 1.1f, ghost);
+    }
+
+    s_lcd_static_valid = true;
+    s_lcd_static_mode = mode;
+    s_lcd_static_el = el_on;
+}
+
+// Returns: 0=nothing changed, 1=full LCD dirty, 2=only inline sec/cs rect dirty.
+int draw_lcd_canvas(const State & state, lv_area_t * partial_screen_area) {
+    if (s_lcd_buf == nullptr) return 0;
     if (state.aod_active) {
+        s_prev_lcd.valid = false;
         // Ultra-low-OPR AMOLED Always-On Display (<6% lit pixels on #000000).
         fill_buf(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, kBlack);
         const Rgb aod_ink = {120, 162, 188};
@@ -889,116 +1029,15 @@ void draw_lcd_canvas(const State & state) {
                              b <= filled ? Rgb{66, 98, 120} : Rgb{18, 26, 34});
             }
         }
-        return;
+        return 1;
     }
+
+    ensure_lcd_static_backdrop(s_mode, s_el_on);
 
     const Rgb bg = s_el_on ? kLcdBgEl : kLcdBgNormal;
     const Rgb ink = s_el_on ? kLcdInkEl : kLcdInkNormal;
     const Rgb ghost = s_el_on ? kLcdGhostEl : kLcdGhostNormal;
-    const Rgb bev_dark = s_el_on ? kLcdBevelElDark : kLcdBevelDark;
-    const Rgb bev_light = s_el_on ? kLcdBevelElLight : kLcdBevelLight;
 
-    fill_buf(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bg);
-    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 0.0f, 0.0f,
-                 static_cast<float>(kLcdCanvasW), 3.0f, bev_dark, 0.45f);
-    fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 0.0f,
-                 static_cast<float>(kLcdCanvasH - 3), static_cast<float>(kLcdCanvasW),
-                 3.0f, bev_light, 0.55f);
-
-    // 1. Top Status Bar (y = 8..52): Battery | Humidity (or Wall Clock in STW/TMR) | Weekday Day.
-    draw_lcd_battery_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 8.0f,
-                          state.battery_percent, state.battery_valid,
-                          state.battery_charging, ink, ghost);
-    char bat_chars[4] = " --";
-    if (state.battery_valid) {
-        const unsigned pct =
-            state.battery_percent > 100 ? 100U : static_cast<unsigned>(state.battery_percent);
-        if (pct == 100U) {
-            snprintf(bat_chars, sizeof(bat_chars), "100");
-        } else {
-            snprintf(bat_chars, sizeof(bat_chars), " %2u", pct);
-        }
-    }
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 7.0f, 27.0f, 8.5f, 22.0f, 2.3f,
-                    seven_seg_mask_for_char(bat_chars[0]), false, ink, ghost, 0.65f);
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 17.0f, 27.0f, 13.0f, 22.0f, 2.5f,
-                    seven_seg_mask_for_char(bat_chars[1]), false, ink, ghost, 0.65f);
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 33.0f, 27.0f, 13.0f, 22.0f, 2.5f,
-                    seven_seg_mask_for_char(bat_chars[2]), false, ink, ghost, 0.65f);
-
-    if (s_mode == FaceMode::Stopwatch || s_mode == FaceMode::Timer ||
-        s_mode == FaceMode::Alarm) {
-        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 66.0f, 17.0f,
-                       state.time_valid,
-                       static_cast<uint16_t>(state.hour) * 60U + state.minute,
-                       ink, ghost);
-    } else {
-        bool top_val_ok = state.weather.humidity_valid;
-        uint8_t top_pct = state.weather.humidity_percent;
-        if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
-            state.weather.hourly[s_forecast_page - 1].valid) {
-            top_val_ok = true;
-            top_pct = state.weather.hourly[s_forecast_page - 1].precip_prob;
-        }
-        char hum_chars[4] = " --";
-        if (top_val_ok) {
-            const unsigned clamped = top_pct > 100 ? 100U : static_cast<unsigned>(top_pct);
-            if (clamped == 100U) {
-                snprintf(hum_chars, sizeof(hum_chars), "100");
-            } else {
-                snprintf(hum_chars, sizeof(hum_chars), " %2u", clamped);
-            }
-        }
-        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 58.0f, 10.0f, 12.0f, 40.0f, 3.2f,
-                        seven_seg_mask_for_char(hum_chars[0]), true, ink, ghost, 0.65f);
-        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 73.0f, 10.0f, 21.0f, 40.0f, 3.8f,
-                        seven_seg_mask_for_char(hum_chars[1]), false, ink, ghost, 0.75f);
-        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 98.0f, 10.0f, 21.0f, 40.0f, 3.8f,
-                        seven_seg_mask_for_char(hum_chars[2]), false, ink, ghost, 0.75f);
-        draw_lcd_droplet_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 141.0f, 36.0f, ink);
-    }
-
-    // Top-right: 14-segment 3-char Weekday + 2-digit 7-seg Day ("SUN 29").
-    const char * wd = state.time_valid ? weekday_name(state.weekday) : "---";
-    for (int i = 0; i < 3; ++i) {
-        draw_14seg_char(s_lcd_buf, kLcdCanvasW, kLcdCanvasH,
-                        166.0f + static_cast<float>(i) * 24.5f, 11.0f,
-                        21.5f, 36.0f, 3.2f, wd[i], ink, ghost);
-    }
-    char day_chars[3] = "--";
-    if (state.time_valid) {
-        snprintf(day_chars, sizeof(day_chars), "%02u", static_cast<unsigned>(state.day % 100U));
-    }
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 247.0f, 11.0f, 23.0f, 36.0f, 3.8f,
-                    seven_seg_mask_for_char(day_chars[0]), false, ink, ghost, 0.75f);
-    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 274.0f, 11.0f, 23.0f, 36.0f, 3.8f,
-                    seven_seg_mask_for_char(day_chars[1]), false, ink, ghost, 0.75f);
-
-    if (s_mode == FaceMode::System) {
-        draw_capsule_line(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 56.0f, 300.0f, 56.0f,
-                          1.6f, ink, 0.55f);
-        const uint8_t cur_h = state.time_valid ? static_cast<uint8_t>(state.hour % 24U) : 0U;
-        for (int b = 0; b < 24; ++b) {
-            const float bx = 10.0f + static_cast<float>(b) * 12.2f;
-            const bool active = state.time_valid && (b <= cur_h);
-            stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
-                              0.6f, 1.1f, active ? ink : ghost);
-            if (active) {
-                fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f, 5.1f, 9.6f, ink);
-            }
-        }
-        return;
-    }
-
-    // Bell & Alarm status glyphs inside top-right pocket under weekday/badge.
-    if (state.hourly_chime && state.sound_enabled && s_mode != FaceMode::System) {
-        draw_lcd_bell_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 235.0f, 77.0f, ink);
-    }
-    if (state.alarm_enabled && s_mode != FaceMode::System) {
-        draw_lcd_alarm_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 249.0f, 78.0f, ink);
-    }
-
-    // 2. Main Hero Beveled Display: CASIo segment test, Alarm, Stopwatch, Timer, or Clock.
     char big_chars[4] = {'-', '-', '-', '-'};
     char sec_chars[2] = {'-', '-'};
     bool colon_lit = true;
@@ -1054,14 +1093,249 @@ void draw_lcd_canvas(const State & state) {
         colon_lit = true;
     }
 
+    uint8_t active_blocks = 0;
+    bool bar_active = false;
+    if (s_mode == FaceMode::System) {
+        bar_active = state.time_valid;
+        active_blocks = state.time_valid ? static_cast<uint8_t>(state.hour % 24U) : 0U;
+    } else if (state.segment_test_active) {
+        bar_active = true;
+        active_blocks = 23U;
+    } else if (s_mode == FaceMode::Alarm) {
+        bar_active = state.alarm_enabled;
+        active_blocks = static_cast<uint8_t>(state.alarm_hour % 24U);
+    } else if (s_mode == FaceMode::Stopwatch) {
+        bar_active = (state.stopwatch_ms > 0U);
+        active_blocks = static_cast<uint8_t>(((state.stopwatch_ms / 2500U) % 24U));
+    } else if (s_mode == FaceMode::Timer) {
+        const uint32_t total_ms =
+            static_cast<uint32_t>(kTimerPresetSeconds[state.timer_preset_idx < kTimerPresetCount ? state.timer_preset_idx : 3U]) * 1000U;
+        if (state.timer_remaining_ms > 0U && total_ms > 0U) {
+            bar_active = true;
+            uint32_t filled = (state.timer_remaining_ms * 24U) / total_ms;
+            if (filled > 0U) --filled;
+            active_blocks = static_cast<uint8_t>(filled > 23U ? 23U : filled);
+        }
+    } else if (state.time_valid) {
+        bar_active = true;
+        active_blocks = static_cast<uint8_t>(state.hour % 24U);
+    }
+
+    uint32_t wx_key = 2166136261u;
+    const auto mix_u32 = [&wx_key](uint32_t v) {
+        wx_key ^= v;
+        wx_key *= 16777619u;
+    };
+    mix_u32(static_cast<uint32_t>(state.weather.humidity_valid));
+    mix_u32(static_cast<uint32_t>(state.weather.humidity_percent));
+    mix_u32(static_cast<uint32_t>(state.weather.sun_times_valid));
+    mix_u32(static_cast<uint32_t>(state.weather.sunrise_minute));
+    mix_u32(static_cast<uint32_t>(state.weather.sunset_minute));
+    mix_u32(static_cast<uint32_t>(state.weather.wind_valid));
+    mix_u32(static_cast<uint32_t>(state.weather.wind_kmh));
+    mix_u32(static_cast<uint32_t>(state.weather.precip_valid));
+    mix_u32(static_cast<uint32_t>(state.weather.precip_prob));
+    for (int i = 0; i < 3; ++i) {
+        mix_u32(static_cast<uint32_t>(state.weather.hourly[i].valid));
+        mix_u32(static_cast<uint32_t>(state.weather.hourly[i].precip_prob));
+    }
+
+    LcdFastKey next{};
+    next.valid = true;
+    next.mode = s_mode;
+    next.el_on = s_el_on;
+    next.aod = state.aod_active;
+    next.seg_test = state.segment_test_active;
+    next.time_valid = state.time_valid;
+    next.stw_run = state.stopwatch_running;
+    next.tmr_run = state.timer_running;
+    next.hour = state.hour;
+    next.minute = state.minute;
+    next.weekday = state.weekday;
+    next.day = state.day;
+    next.bat_valid = state.battery_valid;
+    next.bat_pct = state.battery_percent;
+    next.bat_chg = state.battery_charging;
+    next.forecast_page = s_forecast_page;
+    next.bell = state.hourly_chime && state.sound_enabled;
+    next.alarm_en = state.alarm_enabled;
+    next.alarm_h = state.alarm_hour;
+    next.alarm_m = state.alarm_minute;
+    next.alarm_ring = state.alarm_ringing;
+    next.quiet_h = state.quiet_hours;
+    next.timer_fin = state.timer_finished;
+    next.timer_preset = state.timer_preset_idx;
+    next.lap_count = state.lap_count;
+    next.lap_view = state.lap_view;
+    next.lap_ms = (state.lap_count > 0U && state.lap_view < state.lap_count)
+                      ? state.laps_ms[state.lap_view]
+                      : 0U;
+    next.bar_lit = bar_active;
+    next.bar_blocks = active_blocks;
+    memcpy(next.big, big_chars, 4);
+    next.colon = colon_lit;
+    memcpy(next.sec, sec_chars, 2);
+    next.wx_key = wx_key;
+
+    const bool static_ok =
+        (s_lcd_static_buf != nullptr) && s_prev_lcd.valid &&
+        !next.seg_test && !next.aod && next.mode != FaceMode::System &&
+        next.mode == s_prev_lcd.mode && next.el_on == s_prev_lcd.el_on &&
+        next.aod == s_prev_lcd.aod &&
+        next.time_valid == s_prev_lcd.time_valid &&
+        next.stw_run == s_prev_lcd.stw_run && next.tmr_run == s_prev_lcd.tmr_run &&
+        next.hour == s_prev_lcd.hour && next.minute == s_prev_lcd.minute &&
+        next.weekday == s_prev_lcd.weekday && next.day == s_prev_lcd.day &&
+        next.bat_valid == s_prev_lcd.bat_valid && next.bat_pct == s_prev_lcd.bat_pct &&
+        next.bat_chg == s_prev_lcd.bat_chg &&
+        next.forecast_page == s_prev_lcd.forecast_page &&
+        next.bell == s_prev_lcd.bell && next.alarm_en == s_prev_lcd.alarm_en &&
+        next.alarm_h == s_prev_lcd.alarm_h && next.alarm_m == s_prev_lcd.alarm_m &&
+        next.alarm_ring == s_prev_lcd.alarm_ring && next.quiet_h == s_prev_lcd.quiet_h &&
+        next.timer_fin == s_prev_lcd.timer_fin && next.timer_preset == s_prev_lcd.timer_preset &&
+        next.lap_count == s_prev_lcd.lap_count && next.lap_view == s_prev_lcd.lap_view &&
+        next.lap_ms == s_prev_lcd.lap_ms &&
+        next.bar_lit == s_prev_lcd.bar_lit && next.bar_blocks == s_prev_lcd.bar_blocks &&
+        next.colon == s_prev_lcd.colon && next.wx_key == s_prev_lcd.wx_key &&
+        memcmp(next.big, s_prev_lcd.big, 4) == 0;
+
+    if (static_ok) {
+        if (next.sec[0] == s_prev_lcd.sec[0] && next.sec[1] == s_prev_lcd.sec[1]) {
+            return 0;
+        }
+        // Fast patch ONLY inline sec/cs zone (66x50 px = 6.6 KB, even CO5300 coords).
+        constexpr int32_t px0 = 238;
+        constexpr int32_t py0 = 95;
+        constexpr int32_t pw = 66;
+        constexpr int32_t ph = 50;
+        for (int32_t r = 0; r < ph; ++r) {
+            const int32_t off = (py0 + r) * kLcdCanvasW + px0;
+            memcpy(s_lcd_buf + off, s_lcd_static_buf + off, static_cast<size_t>(pw) * sizeof(uint16_t));
+        }
+        const float sec_w = 27.0f;
+        const float sec_h = 44.0f;
+        const float sec_t = 5.0f;
+        const float sec_y = 58.0f + 84.0f - sec_h;
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
+                        seven_seg_mask_for_char(sec_chars[0]), false, ink, ghost, 0.9f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
+                        seven_seg_mask_for_char(sec_chars[1]), false, ink, ghost, 0.9f);
+        s_prev_lcd = next;
+        if (partial_screen_area != nullptr) {
+            partial_screen_area->x1 = kLcdCanvasX + px0;
+            partial_screen_area->y1 = kLcdCanvasY + py0;
+            partial_screen_area->x2 = kLcdCanvasX + px0 + pw - 1;
+            partial_screen_area->y2 = kLcdCanvasY + py0 + ph - 1;
+        }
+        return 2;
+    }
+
+    if (s_lcd_static_buf != nullptr) {
+        memcpy(s_lcd_buf, s_lcd_static_buf,
+               static_cast<size_t>(kLcdCanvasW) * kLcdCanvasH * sizeof(uint16_t));
+    } else {
+        fill_buf(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bg);
+    }
+
+    // 1. Top Status Bar (y = 8..52): Battery | Humidity (or Wall Clock in STW/TMR/ALM) | Weekday Day.
+    draw_lcd_battery_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 12.0f, 8.0f,
+                          state.battery_percent, state.battery_valid,
+                          state.battery_charging, ink, ghost);
+    char bat_chars[4] = " --";
+    if (state.battery_valid) {
+        const unsigned pct =
+            state.battery_percent > 100 ? 100U : static_cast<unsigned>(state.battery_percent);
+        if (pct == 100U) {
+            snprintf(bat_chars, sizeof(bat_chars), "100");
+        } else {
+            snprintf(bat_chars, sizeof(bat_chars), " %2u", pct);
+        }
+    }
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 7.0f, 27.0f, 8.5f, 22.0f, 2.3f,
+                    seven_seg_mask_for_char(bat_chars[0]), false, ink, ghost, 0.65f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 17.0f, 27.0f, 13.0f, 22.0f, 2.5f,
+                    seven_seg_mask_for_char(bat_chars[1]), false, ink, ghost, 0.65f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 33.0f, 27.0f, 13.0f, 22.0f, 2.5f,
+                    seven_seg_mask_for_char(bat_chars[2]), false, ink, ghost, 0.65f);
+
+    if (s_mode == FaceMode::Stopwatch || s_mode == FaceMode::Timer ||
+        s_mode == FaceMode::Alarm) {
+        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 66.0f, 17.0f,
+                       state.time_valid,
+                       static_cast<uint16_t>(state.hour) * 60U + state.minute,
+                       ink, ghost);
+    } else {
+        bool top_val_ok = state.weather.humidity_valid;
+        uint8_t top_pct = state.weather.humidity_percent;
+        if (s_forecast_page >= 1 && s_forecast_page <= 3 &&
+            state.weather.hourly[s_forecast_page - 1].valid) {
+            top_val_ok = true;
+            top_pct = state.weather.hourly[s_forecast_page - 1].precip_prob;
+        }
+        char hum_chars[4] = " --";
+        if (top_val_ok) {
+            const unsigned clamped = top_pct > 100 ? 100U : static_cast<unsigned>(top_pct);
+            if (clamped == 100U) {
+                snprintf(hum_chars, sizeof(hum_chars), "100");
+            } else {
+                snprintf(hum_chars, sizeof(hum_chars), " %2u", clamped);
+            }
+        }
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 58.0f, 10.0f, 12.0f, 40.0f, 3.2f,
+                        seven_seg_mask_for_char(hum_chars[0]), false, ink, ghost, 0.65f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 73.0f, 10.0f, 21.0f, 40.0f, 3.8f,
+                        seven_seg_mask_for_char(hum_chars[1]), false, ink, ghost, 0.75f);
+        draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 98.0f, 10.0f, 21.0f, 40.0f, 3.8f,
+                        seven_seg_mask_for_char(hum_chars[2]), false, ink, ghost, 0.75f);
+        draw_lcd_droplet_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 141.0f, 36.0f, ink);
+    }
+
+    // Top-right: 14-segment 3-char Weekday + 2-digit 7-seg Day ("SUN 29").
+    const char * wd = state.time_valid ? weekday_name(state.weekday) : "---";
+    for (int i = 0; i < 3; ++i) {
+        draw_14seg_char(s_lcd_buf, kLcdCanvasW, kLcdCanvasH,
+                        166.0f + static_cast<float>(i) * 24.5f, 11.0f,
+                        21.5f, 36.0f, 3.2f, wd[i], ink, ghost);
+    }
+    char day_chars[3] = "--";
+    if (state.time_valid) {
+        snprintf(day_chars, sizeof(day_chars), "%02u", static_cast<unsigned>(state.day % 100U));
+    }
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 247.0f, 11.0f, 23.0f, 36.0f, 3.8f,
+                    seven_seg_mask_for_char(day_chars[0]), false, ink, ghost, 0.75f);
+    draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 274.0f, 11.0f, 23.0f, 36.0f, 3.8f,
+                    seven_seg_mask_for_char(day_chars[1]), false, ink, ghost, 0.75f);
+
+    if (s_mode == FaceMode::System) {
+        if (bar_active) {
+            for (int b = 0; b <= active_blocks; ++b) {
+                const float bx = 10.0f + static_cast<float>(b) * 12.2f;
+                stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+                                  0.6f, 1.1f, ink);
+                fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f, 5.1f, 9.6f, ink);
+            }
+        }
+        s_prev_lcd = next;
+        return 1;
+    }
+
+    // Bell & Alarm status glyphs inside top-right pocket under weekday/badge.
+    if (state.hourly_chime && state.sound_enabled) {
+        draw_lcd_bell_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 235.0f, 77.0f, ink);
+    }
+    if (state.alarm_enabled) {
+        draw_lcd_alarm_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 249.0f, 78.0f, ink);
+    }
+
+    // 2. Main Hero Beveled Display (active lit segments only; ghost wireframes pre-baked).
     const float big_w = 47.0f;
     const float big_h = 84.0f;
     const float big_t = 9.0f;
     const float big_y = 58.0f;
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 10.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[0]), true, ink, ghost, 1.05f);
+                    seven_seg_mask_for_char(big_chars[0]), false, ink, ghost, 1.05f);
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 64.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[1]), true, ink, ghost, 1.05f);
+                    seven_seg_mask_for_char(big_chars[1]), false, ink, ghost, 1.05f);
 
     fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 117.0f, big_y + 20.0f, 8.0f, 8.0f,
                  colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
@@ -1069,19 +1343,18 @@ void draw_lcd_canvas(const State & state) {
                  colon_lit ? ink : ghost, colon_lit ? 1.0f : 0.45f);
 
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 131.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[2]), true, ink, ghost, 1.05f);
+                    seven_seg_mask_for_char(big_chars[2]), false, ink, ghost, 1.05f);
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 185.0f, big_y, big_w, big_h, big_t,
-                    seven_seg_mask_for_char(big_chars[3]), true, ink, ghost, 1.05f);
+                    seven_seg_mask_for_char(big_chars[3]), false, ink, ghost, 1.05f);
 
-    // Inline smaller seconds / centiseconds beside minutes.
     const float sec_w = 27.0f;
     const float sec_h = 44.0f;
     const float sec_t = 5.0f;
     const float sec_y = big_y + big_h - sec_h;
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 241.0f, sec_y, sec_w, sec_h, sec_t,
-                    seven_seg_mask_for_char(sec_chars[0]), true, ink, ghost, 0.9f);
+                    seven_seg_mask_for_char(sec_chars[0]), false, ink, ghost, 0.9f);
     draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 273.0f, sec_y, sec_w, sec_h, sec_t,
-                    seven_seg_mask_for_char(sec_chars[1]), true, ink, ghost, 0.9f);
+                    seven_seg_mask_for_char(sec_chars[1]), false, ink, ghost, 0.9f);
 
     // 3. Row 3 — Lower 3-column authentic telemetry.
     const float row3_y = 156.0f;
@@ -1149,42 +1422,18 @@ void draw_lcd_canvas(const State & state) {
     draw_lcd_wind_or_rain_icon(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 275.0f, row3_y + 2.0f,
                                col3_rain, ink);
 
-    // 4. Row 4 — 24-Block Segmented Day/Chrono/Timer/Alarm Progress Bar.
-    uint8_t active_blocks = 0;
-    bool bar_active = false;
-    if (state.segment_test_active) {
-        bar_active = true;
-        active_blocks = 23U;
-    } else if (s_mode == FaceMode::Alarm) {
-        bar_active = state.alarm_enabled;
-        active_blocks = static_cast<uint8_t>(state.alarm_hour % 24U);
-    } else if (s_mode == FaceMode::Stopwatch) {
-        bar_active = (state.stopwatch_ms > 0U);
-        active_blocks = static_cast<uint8_t>(((state.stopwatch_ms / 2500U) % 24U));
-    } else if (s_mode == FaceMode::Timer) {
-        const uint32_t total_ms =
-            static_cast<uint32_t>(kTimerPresetSeconds[state.timer_preset_idx < kTimerPresetCount ? state.timer_preset_idx : 3U]) * 1000U;
-        if (state.timer_remaining_ms > 0U && total_ms > 0U) {
-            bar_active = true;
-            uint32_t filled = (state.timer_remaining_ms * 24U) / total_ms;
-            if (filled > 0U) --filled;
-            active_blocks = static_cast<uint8_t>(filled > 23U ? 23U : filled);
-        }
-    } else if (state.time_valid) {
-        bar_active = true;
-        active_blocks = static_cast<uint8_t>(state.hour % 24U);
-    }
-
-    for (int b = 0; b < 24; ++b) {
-        const float bx = 10.0f + static_cast<float>(b) * 12.2f;
-        const bool lit = bar_active && (b <= active_blocks);
-        stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
-                          0.6f, 1.1f, lit ? ink : ghost);
-        if (lit) {
+    // 4. Row 4 — Draw ONLY active lit blocks (empty outlines pre-baked).
+    if (bar_active) {
+        for (int b = 0; b <= active_blocks; ++b) {
+            const float bx = 10.0f + static_cast<float>(b) * 12.2f;
+            stroke_round_rect(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx, 203.0f, 9.5f, 14.0f,
+                              0.6f, 1.1f, ink);
             fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, bx + 2.2f, 205.2f,
                          5.1f, 9.6f, ink);
         }
     }
+    s_prev_lcd = next;
+    return 1;
 }
 
 void draw_wings(const State & state) {
@@ -1406,6 +1655,20 @@ lv_obj_t * make_canvas(lv_obj_t * parent, uint16_t * buf, int32_t x, int32_t y,
 }
 
 void on_face_clicked(lv_event_t *) {
+    if (s_row3_tap_cb != nullptr && !s_last_state.aod_active &&
+        (s_mode == FaceMode::Stopwatch || s_mode == FaceMode::Timer ||
+         s_mode == FaceMode::Alarm)) {
+        lv_point_t pt{};
+        lv_indev_t * indev = lv_indev_active();
+        if (indev != nullptr) {
+            lv_indev_get_point(indev, &pt);
+            if (pt.x >= kLcdCanvasX && pt.x <= kLcdCanvasX + kLcdCanvasW &&
+                pt.y >= kLcdCanvasY + 148 && pt.y <= kLcdCanvasY + 202) {
+                s_row3_tap_cb(pt.x >= (kLcdCanvasX + 120));
+                return;
+            }
+        }
+    }
     toggle_el_backlight();
 }
 
@@ -1437,7 +1700,8 @@ void refresh_ui() {
         lv_obj_set_hidden(s_lcd_col1_tag, true);
         lv_obj_set_hidden(s_lcd_col2_tag, true);
         lv_obj_set_hidden(s_lcd_col3_tag, true);
-        draw_lcd_canvas(st);
+        lv_area_t dummy{};
+        draw_lcd_canvas(st, &dummy);
         lv_obj_invalidate(s_lcd_canvas);
         return;
     }
@@ -1446,10 +1710,16 @@ void refresh_ui() {
     lv_obj_set_hidden(s_el_ring, !s_el_on);
     lv_obj_set_hidden(s_lcd_el_label, false);
 
-    // 2. Redraw LCD every tick; skip expensive wing & 3D moon raymarch redraws
-    // unless their underlying visual state actually changed.
-    draw_lcd_canvas(st);
-    lv_obj_invalidate(s_lcd_canvas);
+    // 2. Redraw LCD (fast partial sub-area patch when only seconds/centiseconds change).
+    lv_area_t partial_area{};
+    const int lcd_dirty = draw_lcd_canvas(st, &partial_area);
+    if (lcd_dirty == 2) {
+        lv_obj_invalidate_area(s_lcd_canvas, &partial_area);
+        return;
+    }
+    if (lcd_dirty == 1) {
+        lv_obj_invalidate(s_lcd_canvas);
+    }
 
     if (!s_wings_cached || s_cached_wing_wifi != st.wifi_connected ||
         s_cached_wing_bt != st.bluetooth_enabled) {
@@ -1733,6 +2003,9 @@ void create(lv_obj_t * parent) {
     if (s_lcd_buf == nullptr) {
         s_lcd_buf = alloc_rgb565_buffer(kLcdCanvasW, kLcdCanvasH);
     }
+    if (s_lcd_static_buf == nullptr) {
+        s_lcd_static_buf = alloc_rgb565_buffer(kLcdCanvasW, kLcdCanvasH);
+    }
     if (s_left_wing_buf == nullptr) {
         s_left_wing_buf = alloc_rgb565_buffer(kWingW, kWingH);
     }
@@ -1893,6 +2166,10 @@ void toggle_el_backlight() {
 
 bool el_backlight_active() {
     return s_el_on;
+}
+
+void set_row3_tap_cb(void (*cb)(bool right_side)) {
+    s_row3_tap_cb = cb;
 }
 
 }  // namespace ui

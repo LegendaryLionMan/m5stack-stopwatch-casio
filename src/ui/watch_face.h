@@ -27,6 +27,7 @@ uint8_t current_forecast_page();
 void set_el_backlight(bool on);
 void toggle_el_backlight();
 bool el_backlight_active();
+void set_row3_tap_cb(void (*cb)(bool right_side));
 
 }  // namespace ui
 }  // namespace watch

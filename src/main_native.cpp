@@ -50,7 +50,7 @@ watch::State demo_state() {
     snprintf(state.city, sizeof(state.city), "%s", "ZURICH");
     state.wifi_connected = true;
     state.wifi_rssi = -54;
-    state.bluetooth_enabled = true;
+    state.bluetooth_enabled = false;
     state.battery_valid = true;
     state.battery_percent = 92;
     state.battery_mv = 4120;
