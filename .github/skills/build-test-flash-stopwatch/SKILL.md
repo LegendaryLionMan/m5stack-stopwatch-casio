@@ -96,7 +96,11 @@ s.close()"
 
 ## Completion criteria
 
-Report native QA results, device build status, flash/hash status, serial
-startup/runtime evidence, and whether physical screen visibility was checked.
-Never claim an on-device feature or display fix solely from simulator output
-or a successful upload.
+- Confirm documentation is synchronized in the same change cycle using
+  [maintain-stopwatch-docs](../maintain-stopwatch-docs/SKILL.md) (`README.md`,
+  `quick-reference.html` / `stopwatch-user-qrc`, `AGENTS.md`, and matching skills)
+  before committing or reporting done.
+- Report native QA results, device build status, flash/hash status, serial
+  startup/runtime evidence, and whether physical screen visibility was checked.
+  Never claim an on-device feature or display fix solely from simulator output
+  or a successful upload.

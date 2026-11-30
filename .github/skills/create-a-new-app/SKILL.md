@@ -25,6 +25,8 @@ intact.
   [design-stopwatch-layout](../design-stopwatch-layout/SKILL.md).
 - For wearer Quick Reference Cards and HTML configurators, use
   [stopwatch-user-qrc](../stopwatch-user-qrc/SKILL.md).
+- For automatic doc updates across every change, follow
+  [maintain-stopwatch-docs](../maintain-stopwatch-docs/SKILL.md).
 - For native QA, device build, upload, and final verification, use
   [build-test-flash-stopwatch](../build-test-flash-stopwatch/SKILL.md).
 - For boot logs, reset causes, and a black screen, use
@@ -92,7 +94,10 @@ panel power/reset requirements, not generic `M5Unified` boilerplate.
    cold power cycle before claiming the screen works.
 
 Keep secrets in gitignored `include/watch_config.h` (copying from
-`include/watch_config.h.example`), never commit credentials, and maintain two separate docs cleanly:
+`include/watch_config.h.example`), never commit credentials, and **always apply
+[maintain-stopwatch-docs](../maintain-stopwatch-docs/SKILL.md) automatically in
+the same change cycle** so these docs stay flawlessly aligned without user prompting:
 
 - `README.md`: developer build, hardware pins, configuration, QA scripts, flashing, and troubleshooting.
 - `quick-reference.html`: **wearer-only Watch Quick Reference Card** for every app built from this template—annotated dial layout diagram pointing to real screen elements, physical left/right/power buttons and touch controls, mode overview screenshots, and icon cheat sheet (no developer setup or CLI jargon).
+- `AGENTS.md` & `.github/skills/*`: update hardware invariants, rendering guidelines, power/radio patterns, or verification checks whenever they evolve.

@@ -69,10 +69,17 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    ```powershell
    pio run -e m5stack-stopwatch -t upload --upload-port COM3
    ```
+4. **Automatic Documentation Sync Gate (Mandatory Without Asking)**:
+   Whenever you change UI, buttons/touch, telemetry, config/API keys, hardware power/display behavior, radios, or performance code, follow `maintain-stopwatch-docs` and update all matching docs **in the same change cycle** before committing or finishing:
+   - **`quick-reference.html`** (via `stopwatch-user-qrc` — wearer-friendly QRC/controls + Tab 2/3 JSON/API fields, zero dev jargon).
+   - **`README.md`** (developer specs, controls, build/QA commands, `@JSON`/REST endpoints).
+   - **`AGENTS.md` & `.github/skills/*`** (whenever hardware invariants, rendering rules, or optimizations change).
+   Keep `include/watch_config.h` secrets and personal coordinates/SSIDs out of all documentation.
 
 ## 5. Included Agent Skills (`.github/skills/`)
 
 Read relevant skills before modifying matching subsystems:
 - `create-a-new-app` · `m5stack-stopwatch-display-bringup` · `design-stopwatch-layout`
 - `stopwatch-power-aod` · `stopwatch-sensors-haptics` · `stopwatch-provisioning-nvs`
-- `stopwatch-user-qrc` · `build-test-flash-stopwatch` · `diagnose-stopwatch-black-screen`
+- `stopwatch-user-qrc` · `maintain-stopwatch-docs` · `build-test-flash-stopwatch`
+- `diagnose-stopwatch-black-screen`

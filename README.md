@@ -36,6 +36,7 @@ Workspace skills under `.github/skills/`:
 - [Sensors, audio & haptics](.github/skills/stopwatch-sensors-haptics/SKILL.md): non-blocking `ES8311` speaker chimes, `M5IOE1` vibration motor, and `BMI270` tilt/shake/steps.
 - [Provisioning, NVS & safe mode](.github/skills/stopwatch-provisioning-nvs/SKILL.md): `Preferences` config, `esp_core_dump` crash guard, Web Serial JSON, and SoftAP portal (safe pre-AP scanning).
 - [User QRC & HTML hub](.github/skills/stopwatch-user-qrc/SKILL.md): dual-audience QRC rules + 3-tab Web Serial / HTTP configurator template.
+- [Maintain documentation](.github/skills/maintain-stopwatch-docs/SKILL.md): automatic change-to-doc sync triggers across `README.md`, `quick-reference.html`, `AGENTS.md`, and skills.
 - [Build, test, and flash](.github/skills/build-test-flash-stopwatch/SKILL.md): repeatable native QA, device build, upload, and physical acceptance checks.
 - [Diagnose a black screen](.github/skills/diagnose-stopwatch-black-screen/SKILL.md): serial log capture, reset/exception interpretation, and recovery verification.
 
