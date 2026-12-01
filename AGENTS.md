@@ -1,6 +1,6 @@
 # AI Agent Quick-Start Guide — M5Stack StopWatch Template
 
-This repository is a production-ready hardware + desktop-QA starter template for **M5Stack StopWatch (`ESP32-S3R8`)** watch apps. When asked to build a new watch app from this template, follow this structure strictly so display bring-up, USB serial debugging, battery sleep, NVS storage, and visual QA remain intact.
+This repository (`m5stack-stopwatch-casio`) is a production-ready hardware + desktop-QA starter template for **M5Stack StopWatch (`ESP32-S3R8`)** watch apps. When asked to build a new watch app from this template, follow this structure strictly so display bring-up, USB serial debugging, battery sleep, NVS storage, and visual QA remain intact.
 
 ## 1. Non-Negotiable Hardware Invariants
 

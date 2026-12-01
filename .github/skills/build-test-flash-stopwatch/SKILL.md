@@ -6,7 +6,7 @@ description: Run the repeatable native QA, ESP32-S3 build, COM-port flash, and o
 # Build, Test, and Flash the StopWatch
 
 Use this skill to validate and deploy a change or app based on this project.
-Run commands from the project root and discover your device port with
+Run commands from the project root (`m5stack-stopwatch-casio`) and discover your device port with
 `pio device list` before flashing or monitoring.
 
 ## 1. Run native feature and visual QA

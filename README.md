@@ -90,6 +90,10 @@ Open **[`quick-reference.html`](quick-reference.html)** directly in Chrome or Ed
 ### Build, Test & Flash
 
 ```powershell
+# 0. Clone and enter the project folder
+git clone https://github.com/LegendaryLionMan/m5stack-stopwatch-casio.git
+cd m5stack-stopwatch-casio
+
 # 1. Run deterministic unit tests + SDL screenshot regression checks
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
 
@@ -112,7 +116,7 @@ pio device monitor -p COM3 -b 115200
 <details>
 <summary><strong>1. Architecture, Reusable Template Structure &amp; AI Agent Skills</strong></summary>
 
-This repository also serves as a clean starter template for building new **M5Stack StopWatch (`ESP32-S3R8`)** apps while preserving display bring-up, USB-safe battery sleep, NVS crash protection, and deterministic desktop QA. See [AGENTS.md](AGENTS.md) for non-negotiable hardware invariants.
+This repository (`m5stack-stopwatch-casio`) also serves as a clean starter template for building new **M5Stack StopWatch (`ESP32-S3R8`)** apps while preserving display bring-up, USB-safe battery sleep, NVS crash protection, and deterministic desktop QA. See [AGENTS.md](AGENTS.md) for non-negotiable hardware invariants.
 
 | Layer | Files | Purpose |
 | :--- | :--- | :--- |

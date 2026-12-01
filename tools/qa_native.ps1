@@ -8,7 +8,7 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $exe = [IO.Path]::GetFullPath((Join-Path $root ".pio\build\native\program.exe"))
 $referenceDir = Join-Path $root "qa_screenshots"
 $scratchRoot = Join-Path ([IO.Path]::GetTempPath()) (
-    "m5-stopwatch-casio-qa-" + [guid]::NewGuid().ToString("N")
+    "m5stack-stopwatch-casio-qa-" + [guid]::NewGuid().ToString("N")
 )
 $runA = Join-Path $scratchRoot "run-a"
 $runB = Join-Path $scratchRoot "run-b"
