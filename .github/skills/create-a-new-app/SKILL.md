@@ -12,7 +12,7 @@ intact.
 
 ## Choose the focused workflow
 
-- For app structure and feature implementation, follow this skill and [AGENTS.md](../../AGENTS.md).
+- For app structure and feature implementation, follow this skill and [AGENTS.md](../../../AGENTS.md).
 - For panel power, I2C, and LVGL initialization, use
   [m5stack-stopwatch-display-bringup](../m5stack-stopwatch-display-bringup/SKILL.md).
 - For power telemetry, AMOLED AOD, and battery light sleep, use
