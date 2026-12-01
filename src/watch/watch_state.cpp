@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef ARDUINO
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
+
 #include <ArduinoJson.h>
 
 namespace watch {
@@ -18,9 +23,320 @@ constexpr uint8_t kDaysPerMonth[] = {
 char s_log_ring[kLogRingCapacity][kLogLineBytes] = {};
 size_t s_log_head = 0;   // Next slot to write.
 size_t s_log_total = 0;  // Count up to kLogRingCapacity.
+#ifdef ARDUINO
+portMUX_TYPE s_log_mux = portMUX_INITIALIZER_UNLOCKED;
+
+struct LogLock {
+    LogLock() { portENTER_CRITICAL(&s_log_mux); }
+    ~LogLock() { portEXIT_CRITICAL(&s_log_mux); }
+};
+#else
+struct LogLock {
+    LogLock() = default;
+    ~LogLock() = default;
+};
+#endif
 
 bool leap_year(int year) {
     return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+int days_in_month(int year, int month) {
+    if (month < 1 || month > 12) return 0;
+    return kDaysPerMonth[month - 1] + ((month == 2 && leap_year(year)) ? 1 : 0);
+}
+
+int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153U * (m + (m > 2 ? static_cast<unsigned>(-3) : 9U)) + 2U) / 5U + d - 1U;
+    const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+void civil_from_days(int64_t z, int * year_out, uint8_t * month_out,
+                     uint8_t * day_out, uint8_t * wday_out) {
+    const int wd = static_cast<int>(((z + 4) % 7 + 7) % 7);
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460U + doe / 36524U - doe / 146096U) / 365U;
+    int64_t y = static_cast<int64_t>(yoe) + era * 400;
+    const unsigned doy = doe - (365U * yoe + yoe / 4U - yoe / 100U);
+    const unsigned mp = (5U * doy + 2U) / 153U;
+    const unsigned d = doy - (153U * mp + 2U) / 5U + 1U;
+    const unsigned m = mp + (mp < 10U ? 3U : static_cast<unsigned>(-9));
+    y += (m <= 2U);
+    if (year_out != nullptr) *year_out = static_cast<int>(y);
+    if (month_out != nullptr) *month_out = static_cast<uint8_t>(m);
+    if (day_out != nullptr) *day_out = static_cast<uint8_t>(d);
+    if (wday_out != nullptr) *wday_out = static_cast<uint8_t>(wd);
+}
+
+enum class TzRuleKind : uint8_t {
+    Mwd = 0,
+    Julian1 = 1,
+    Julian0 = 2,
+};
+
+struct PosixTzRule {
+    TzRuleKind kind = TzRuleKind::Mwd;
+    uint8_t month = 1;
+    uint8_t week = 1;
+    uint8_t dow = 0;
+    uint16_t julian_day = 0;
+    int32_t time_s = 2 * 3600;
+};
+
+struct PosixTz {
+    int32_t std_west_s = 0;
+    bool has_dst = false;
+    int32_t dst_west_s = 0;
+    PosixTzRule start{};
+    PosixTzRule end{};
+};
+
+bool parse_tz_name(const char ** p) {
+    const char * s = *p;
+    if (*s == '<') {
+        ++s;
+        size_t len = 0;
+        while (*s != '\0' && *s != '>') {
+            const unsigned char c = static_cast<unsigned char>(*s);
+            if (!(isalnum(c) || c == '+' || c == '-')) return false;
+            ++s;
+            ++len;
+        }
+        if (*s != '>' || len < 3) return false;
+        *p = s + 1;
+        return true;
+    }
+    size_t len = 0;
+    while (isalpha(static_cast<unsigned char>(*s))) {
+        ++s;
+        ++len;
+    }
+    if (len < 3) return false;
+    *p = s;
+    return true;
+}
+
+bool parse_tz_hms(const char ** p, int max_hours, int32_t * out_s) {
+    const char * s = *p;
+    int sign = 1;
+    if (*s == '+') {
+        ++s;
+    } else if (*s == '-') {
+        sign = -1;
+        ++s;
+    }
+    if (!isdigit(static_cast<unsigned char>(*s))) return false;
+    int hh = 0;
+    int digits = 0;
+    while (isdigit(static_cast<unsigned char>(*s)) && digits < 3) {
+        hh = hh * 10 + (*s - '0');
+        ++s;
+        ++digits;
+    }
+    if (hh > max_hours) return false;
+    int mm = 0;
+    int ss = 0;
+    if (*s == ':') {
+        ++s;
+        if (!isdigit(static_cast<unsigned char>(*s))) return false;
+        while (isdigit(static_cast<unsigned char>(*s))) {
+            mm = mm * 10 + (*s - '0');
+            ++s;
+        }
+        if (mm > 59) return false;
+        if (*s == ':') {
+            ++s;
+            if (!isdigit(static_cast<unsigned char>(*s))) return false;
+            while (isdigit(static_cast<unsigned char>(*s))) {
+                ss = ss * 10 + (*s - '0');
+                ++s;
+            }
+            if (ss > 59) return false;
+        }
+    }
+    *out_s = sign * (hh * 3600 + mm * 60 + ss);
+    *p = s;
+    return true;
+}
+
+bool parse_tz_rule(const char ** p, PosixTzRule * out) {
+    const char * s = *p;
+    PosixTzRule rule{};
+    if (*s == 'M' || *s == 'm') {
+        ++s;
+        int m = 0, n = 0, d = 0;
+        if (!isdigit(static_cast<unsigned char>(*s))) return false;
+        while (isdigit(static_cast<unsigned char>(*s))) m = m * 10 + (*s++ - '0');
+        if (*s++ != '.' || !isdigit(static_cast<unsigned char>(*s))) return false;
+        while (isdigit(static_cast<unsigned char>(*s))) n = n * 10 + (*s++ - '0');
+        if (*s++ != '.' || !isdigit(static_cast<unsigned char>(*s))) return false;
+        while (isdigit(static_cast<unsigned char>(*s))) d = d * 10 + (*s++ - '0');
+        if (m < 1 || m > 12 || n < 1 || n > 5 || d < 0 || d > 6) return false;
+        rule.kind = TzRuleKind::Mwd;
+        rule.month = static_cast<uint8_t>(m);
+        rule.week = static_cast<uint8_t>(n);
+        rule.dow = static_cast<uint8_t>(d);
+    } else if (*s == 'J') {
+        ++s;
+        int j = 0;
+        if (!isdigit(static_cast<unsigned char>(*s))) return false;
+        while (isdigit(static_cast<unsigned char>(*s))) j = j * 10 + (*s++ - '0');
+        if (j < 1 || j > 365) return false;
+        rule.kind = TzRuleKind::Julian1;
+        rule.julian_day = static_cast<uint16_t>(j);
+    } else if (isdigit(static_cast<unsigned char>(*s))) {
+        int j = 0;
+        while (isdigit(static_cast<unsigned char>(*s))) j = j * 10 + (*s++ - '0');
+        if (j < 0 || j > 365) return false;
+        rule.kind = TzRuleKind::Julian0;
+        rule.julian_day = static_cast<uint16_t>(j);
+    } else {
+        return false;
+    }
+
+    rule.time_s = 2 * 3600;
+    if (*s == '/') {
+        ++s;
+        if (!parse_tz_hms(&s, 167, &rule.time_s)) return false;
+    }
+    *out = rule;
+    *p = s;
+    return true;
+}
+
+bool parse_posix_tz_internal(const char * tz_str, PosixTz * out) {
+    if (tz_str == nullptr || tz_str[0] == '\0' || out == nullptr) return false;
+    const char * p = tz_str;
+    PosixTz tz{};
+    if (!parse_tz_name(&p)) return false;
+    if (!parse_tz_hms(&p, 24, &tz.std_west_s)) return false;
+    if (*p == '\0') {
+        *out = tz;
+        return true;
+    }
+    if (!parse_tz_name(&p)) return false;
+    tz.has_dst = true;
+    if (*p != ',' && *p != '\0') {
+        if (!parse_tz_hms(&p, 24, &tz.dst_west_s)) return false;
+    } else {
+        tz.dst_west_s = tz.std_west_s - 3600;
+    }
+    if (*p == '\0') {
+        // Default US-like fallback if DST name without explicit rules; disallow or use M3.2.0/M11.1.0.
+        tz.start = {TzRuleKind::Mwd, 3, 2, 0, 0, 2 * 3600};
+        tz.end = {TzRuleKind::Mwd, 11, 1, 0, 0, 2 * 3600};
+        *out = tz;
+        return true;
+    }
+    if (*p++ != ',') return false;
+    if (!parse_tz_rule(&p, &tz.start)) return false;
+    if (*p++ != ',') return false;
+    if (!parse_tz_rule(&p, &tz.end)) return false;
+    if (*p != '\0') return false;
+    *out = tz;
+    return true;
+}
+
+int64_t rule_utc_epoch(int year, const PosixTzRule & rule, int32_t active_offset_s) {
+    int64_t day_idx = 0;
+    if (rule.kind == TzRuleKind::Mwd) {
+        const int64_t first = days_from_civil(year, rule.month, 1U);
+        const int first_wd = static_cast<int>(((first + 4) % 7 + 7) % 7);
+        const int delta = (static_cast<int>(rule.dow) - first_wd + 7) % 7;
+        int day = 1 + delta + (static_cast<int>(rule.week) - 1) * 7;
+        const int dim = days_in_month(year, rule.month);
+        if (day > dim) day -= 7;
+        day_idx = first + (day - 1);
+    } else if (rule.kind == TzRuleKind::Julian1) {
+        int doy0 = static_cast<int>(rule.julian_day) - 1;
+        if (rule.julian_day > 59 && leap_year(year)) ++doy0;
+        day_idx = days_from_civil(year, 1U, 1U) + doy0;
+    } else {
+        day_idx = days_from_civil(year, 1U, 1U) + static_cast<int>(rule.julian_day);
+    }
+    return day_idx * 86400LL + static_cast<int64_t>(rule.time_s) -
+           static_cast<int64_t>(active_offset_s);
+}
+
+bool is_dst_at_utc(int64_t utc_epoch, const PosixTz & tz, int year_hint) {
+    if (!tz.has_dst) return false;
+    const int32_t std_off = -tz.std_west_s;
+    const int32_t dst_off = -tz.dst_west_s;
+    const int64_t start_utc = rule_utc_epoch(year_hint, tz.start, std_off);
+    const int64_t end_utc = rule_utc_epoch(year_hint, tz.end, dst_off);
+    if (start_utc < end_utc) {
+        return utc_epoch >= start_utc && utc_epoch < end_utc;
+    }
+    return utc_epoch < end_utc || utc_epoch >= start_utc;
+}
+
+bool is_dst_at_utc(int64_t utc_epoch, const PosixTz & tz) {
+    if (!tz.has_dst) return false;
+    int y = 1970;
+    const int64_t approx_local = utc_epoch - static_cast<int64_t>(tz.std_west_s);
+    int64_t days = approx_local / 86400LL;
+    if (approx_local < 0 && (approx_local % 86400LL) != 0) --days;
+    civil_from_days(days, &y, nullptr, nullptr, nullptr);
+    return is_dst_at_utc(utc_epoch, tz, y);
+}
+
+bool is_valid_utf8_ssid(const char * s, size_t max_bytes) {
+    if (s == nullptr) return false;
+    size_t i = 0;
+    while (s[i] != '\0') {
+        if (i >= max_bytes) return false;
+        const uint8_t b0 = static_cast<uint8_t>(s[i]);
+        if (b0 < 0x20U || b0 == 0x7FU) return false;
+        if (b0 < 0x80U) {
+            ++i;
+            continue;
+        }
+        size_t need = 0;
+        if (b0 >= 0xC2U && b0 <= 0xDFU) need = 2;
+        else if (b0 >= 0xE0U && b0 <= 0xEFU) need = 3;
+        else if (b0 >= 0xF0U && b0 <= 0xF4U) need = 4;
+        else return false;
+        if (i + need > max_bytes) return false;
+        for (size_t k = 1; k < need; ++k) {
+            const uint8_t bk = static_cast<uint8_t>(s[i + k]);
+            if (bk < 0x80U || bk > 0xBFU) return false;
+        }
+        const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+        if (b0 == 0xE0U && b1 < 0xA0U) return false;
+        if (b0 == 0xEDU && b1 > 0x9FU) return false;
+        if (b0 == 0xF0U && b1 < 0x90U) return false;
+        if (b0 == 0xF4U && b1 > 0x8FU) return false;
+        i += need;
+    }
+    return true;
+}
+
+bool is_valid_wifi_password(const char * s, size_t max_bytes) {
+    if (s == nullptr) return false;
+    size_t i = 0;
+    while (s[i] != '\0') {
+        if (i >= max_bytes) return false;
+        const uint8_t b = static_cast<uint8_t>(s[i]);
+        if (b < 0x20U || b > 0x7EU) return false;
+        ++i;
+    }
+    return true;
+}
+
+bool is_valid_ascii_text(const char * s, size_t max_bytes) {
+    return is_valid_wifi_password(s, max_bytes);
+}
+
+void set_error(char * out, size_t out_size, const char * msg) {
+    if (out != nullptr && out_size > 0 && msg != nullptr) {
+        snprintf(out, out_size, "%s", msg);
+    }
 }
 
 bool is_digit(char ch) {
@@ -67,18 +383,6 @@ void copy_sanitized_upper(const char * src, char * dst, size_t dst_size) {
         const unsigned char c = static_cast<unsigned char>(src[i]);
         if (c >= 32 && c < 127) {
             dst[j++] = static_cast<char>(toupper(c));
-        }
-    }
-    dst[j] = '\0';
-}
-
-void copy_ascii(const char * src, char * dst, size_t dst_size) {
-    if (src == nullptr || dst == nullptr || dst_size == 0) return;
-    size_t j = 0;
-    for (size_t i = 0; src[i] != '\0' && j + 1 < dst_size; ++i) {
-        const unsigned char c = static_cast<unsigned char>(src[i]);
-        if (c >= 32 && c < 127) {
-            dst[j++] = static_cast<char>(c);
         }
     }
     dst[j] = '\0';
@@ -152,6 +456,28 @@ bool format_hhmm(uint16_t minute_of_day, char * output, size_t output_size) {
     const int written = snprintf(output, output_size, "%02u:%02u",
                                  minute_of_day / 60, minute_of_day % 60);
     return written == 5;
+}
+
+MmSsCs split_mm_ss_cs(uint32_t ms) {
+    const uint32_t total_cs = ms / 10U;
+    const uint32_t total_sec = total_cs / 100U;
+    MmSsCs out{};
+    out.minutes = static_cast<uint8_t>((total_sec / 60U) % 100U);
+    out.seconds = static_cast<uint8_t>(total_sec % 60U);
+    out.centiseconds = static_cast<uint8_t>(total_cs % 100U);
+    return out;
+}
+
+uint8_t aod_battery_bars(bool battery_valid, uint8_t battery_percent) {
+    if (!battery_valid) return 0U;
+    const uint8_t clamped = battery_percent > 100U ? 100U : battery_percent;
+    return static_cast<uint8_t>((static_cast<uint16_t>(clamped) * 20U) / 100U);
+}
+
+uint8_t clamp_el_backlight_s(uint32_t seconds) {
+    if (seconds < kMinElBacklightS) return kMinElBacklightS;
+    if (seconds > kMaxElBacklightS) return kMaxElBacklightS;
+    return static_cast<uint8_t>(seconds);
 }
 
 const char * weekday_name(uint8_t weekday) {
@@ -353,6 +679,194 @@ bool timer_tick(CountdownTimer * timer, uint32_t dt_ms) {
     return false;
 }
 
+bool timer_session_active(const CountdownTimer & timer) {
+    const uint8_t idx = timer.preset_idx < kTimerPresetCount ? timer.preset_idx : 3U;
+    const uint32_t full_ms = static_cast<uint32_t>(kTimerPresetSeconds[idx]) * 1000U;
+    return timer.running || timer.finished || (timer.remaining_ms != full_ms);
+}
+
+int64_t utc_ymdhms_to_epoch(int year, int month, int day, int hour, int minute,
+                            int second) {
+    const int64_t days = days_from_civil(
+        year, static_cast<unsigned>(month), static_cast<unsigned>(day));
+    return days * 86400LL + static_cast<int64_t>(hour) * 3600LL +
+           static_cast<int64_t>(minute) * 60LL + static_cast<int64_t>(second);
+}
+
+void epoch_to_utc_ymdhms(int64_t epoch_s, LocalDateTime * out) {
+    if (out == nullptr) return;
+    int64_t days = epoch_s / 86400LL;
+    int64_t rem = epoch_s % 86400LL;
+    if (rem < 0) {
+        rem += 86400LL;
+        --days;
+    }
+    int y = 1970;
+    uint8_t m = 1, d = 1, wd = 4;
+    civil_from_days(days, &y, &m, &d, &wd);
+    out->year = static_cast<uint16_t>(y);
+    out->month = m;
+    out->day = d;
+    out->weekday = wd;
+    out->hour = static_cast<uint8_t>(rem / 3600LL);
+    out->minute = static_cast<uint8_t>((rem % 3600LL) / 60LL);
+    out->second = static_cast<uint8_t>(rem % 60LL);
+    out->is_dst = false;
+    out->utc_offset_s = 0;
+}
+
+bool validate_posix_tz(const char * tz_str) {
+    PosixTz tz{};
+    return parse_posix_tz_internal(tz_str, &tz);
+}
+
+bool epoch_to_local(int64_t utc_epoch, const char * tz_str, LocalDateTime * out) {
+    if (out == nullptr) return false;
+    PosixTz tz{};
+    if (!parse_posix_tz_internal(tz_str, &tz)) {
+        epoch_to_utc_ymdhms(utc_epoch, out);
+        return false;
+    }
+    const bool dst = is_dst_at_utc(utc_epoch, tz);
+    const int32_t offset_s = dst ? -tz.dst_west_s : -tz.std_west_s;
+    epoch_to_utc_ymdhms(utc_epoch + static_cast<int64_t>(offset_s), out);
+    out->is_dst = dst;
+    out->utc_offset_s = offset_s;
+    return true;
+}
+
+int64_t resolve_local_datetime_epoch(int year, int month, int day, uint8_t hour,
+                                     uint8_t minute, uint8_t second,
+                                     const char * tz_str) {
+    const int64_t wall_as_utc = utc_ymdhms_to_epoch(
+        year, month, day, static_cast<int>(hour), static_cast<int>(minute),
+        static_cast<int>(second));
+    PosixTz tz{};
+    if (!parse_posix_tz_internal(tz_str, &tz)) {
+        return wall_as_utc;
+    }
+    const int32_t std_off = -tz.std_west_s;
+    const int64_t t_std = wall_as_utc - static_cast<int64_t>(std_off);
+    if (!tz.has_dst) {
+        return t_std;
+    }
+    const int32_t dst_off = -tz.dst_west_s;
+    const int64_t t_dst = wall_as_utc - static_cast<int64_t>(dst_off);
+    const bool std_valid = !is_dst_at_utc(t_std, tz);
+    const bool dst_valid = is_dst_at_utc(t_dst, tz);
+    if (std_valid && dst_valid) {
+        // Fall-back repeated local time: pick the first occurrence.
+        return (t_dst < t_std) ? t_dst : t_std;
+    }
+    if (dst_valid) return t_dst;
+    if (std_valid) return t_std;
+
+    // Spring-forward gap: use the first valid local instant after the gap.
+    return rule_utc_epoch(year, tz.start, std_off);
+}
+
+int64_t resolve_local_alarm_epoch(int year, int month, int day, uint8_t hour,
+                                  uint8_t minute, const char * tz_str) {
+    return resolve_local_datetime_epoch(year, month, day, hour, minute, 0U,
+                                        tz_str);
+}
+
+int64_t rtc_fields_to_utc_epoch(int year, int month, int day, uint8_t hour,
+                                uint8_t minute, uint8_t second, bool rtc_is_utc,
+                                const char * tz_str) {
+    if (rtc_is_utc) {
+        return utc_ymdhms_to_epoch(year, month, day, static_cast<int>(hour),
+                                   static_cast<int>(minute),
+                                   static_cast<int>(second));
+    }
+    return resolve_local_datetime_epoch(year, month, day, hour, minute, second,
+                                        tz_str);
+}
+
+AlarmOccurrence next_alarm_occurrence(int64_t now_utc_epoch, const char * tz_str,
+                                      const WatchConfig & cfg,
+                                      const AlarmKey & latch) {
+    AlarmOccurrence none{};
+    if (!cfg.alarm_enabled || cfg.alarm_hour >= 24U || cfg.alarm_minute >= 60U) {
+        return none;
+    }
+    LocalDateTime now_local{};
+    epoch_to_local(now_utc_epoch, tz_str, &now_local);
+    const int64_t base_day = days_from_civil(
+        static_cast<int64_t>(now_local.year), now_local.month, now_local.day);
+
+    for (int offset = 0; offset <= 2; ++offset) {
+        int cy = 1970;
+        uint8_t cm = 1, cd = 1;
+        civil_from_days(base_day + offset, &cy, &cm, &cd, nullptr);
+        AlarmKey key{};
+        key.valid = true;
+        key.year = static_cast<uint16_t>(cy);
+        key.month = cm;
+        key.day = cd;
+        key.hour = cfg.alarm_hour;
+        key.minute = cfg.alarm_minute;
+        if (latch.valid && latch == key) {
+            continue;
+        }
+        const int64_t target = resolve_local_alarm_epoch(
+            cy, cm, cd, cfg.alarm_hour, cfg.alarm_minute, tz_str);
+        if (now_utc_epoch < target + 60) {
+            AlarmOccurrence occ{};
+            occ.valid = true;
+            occ.epoch_s = target;
+            occ.key = key;
+            return occ;
+        }
+    }
+    return none;
+}
+
+uint32_t alarm_sleep_seconds(int64_t now_utc_epoch, const char * tz_str,
+                             const WatchConfig & cfg, const AlarmKey & latch,
+                             AlarmOccurrence * out_occ) {
+    const AlarmOccurrence occ =
+        next_alarm_occurrence(now_utc_epoch, tz_str, cfg, latch);
+    if (out_occ != nullptr) {
+        *out_occ = occ;
+    }
+    if (!occ.valid || occ.epoch_s <= now_utc_epoch) {
+        return 0U;
+    }
+    const int64_t delta = occ.epoch_s - now_utc_epoch;
+    if (delta <= 0) return 0U;
+    if (delta > 0xFFFFFFFFLL) return 0xFFFFFFFFU;
+    return static_cast<uint32_t>(delta);
+}
+
+bool evaluate_awake_alarm(int64_t now_utc_epoch, const char * tz_str,
+                          const WatchConfig & cfg, AlarmKey * latch,
+                          AlarmOccurrence * fired_occ) {
+    if (!cfg.alarm_enabled || latch == nullptr) return false;
+    const AlarmOccurrence occ =
+        next_alarm_occurrence(now_utc_epoch, tz_str, cfg, *latch);
+    if (!occ.valid) return false;
+    if (now_utc_epoch >= occ.epoch_s && now_utc_epoch < occ.epoch_s + 60) {
+        *latch = occ.key;
+        if (fired_occ != nullptr) *fired_occ = occ;
+        return true;
+    }
+    return false;
+}
+
+bool complete_timer_wake_alarm(const WatchConfig & cfg,
+                               const AlarmOccurrence & pending_occ,
+                               AlarmKey * latch) {
+    if (!cfg.alarm_enabled || !pending_occ.valid || latch == nullptr) {
+        return false;
+    }
+    if (latch->valid && *latch == pending_occ.key) {
+        return false;
+    }
+    *latch = pending_occ.key;
+    return true;
+}
+
 void log_push(const char * line) {
     if (line == nullptr) return;
     char clean[kLogLineBytes];
@@ -362,6 +876,7 @@ void log_push(const char * line) {
         clean[j++] = (c >= 32 && c < 127) ? static_cast<char>(c) : ' ';
     }
     clean[j] = '\0';
+    LogLock lock;
     memcpy(s_log_ring[s_log_head], clean, sizeof(clean));
     s_log_head = (s_log_head + 1U) % kLogRingCapacity;
     if (s_log_total < kLogRingCapacity) {
@@ -380,30 +895,63 @@ void log_push_fmt(const char * fmt, ...) {
 }
 
 size_t log_count() {
+    LogLock lock;
     return s_log_total;
 }
 
 const char * log_newest(size_t offset_from_latest) {
+    LogLock lock;
     if (offset_from_latest >= s_log_total) return "";
     const size_t idx =
         (s_log_head + kLogRingCapacity - 1U - offset_from_latest) % kLogRingCapacity;
     return s_log_ring[idx];
 }
 
+bool log_copy_newest(size_t offset_from_latest, char * out, size_t out_size) {
+    if (out == nullptr || out_size == 0) return false;
+    LogLock lock;
+    if (offset_from_latest >= s_log_total) {
+        out[0] = '\0';
+        return false;
+    }
+    const size_t idx =
+        (s_log_head + kLogRingCapacity - 1U - offset_from_latest) % kLogRingCapacity;
+    snprintf(out, out_size, "%s", s_log_ring[idx]);
+    return true;
+}
+
+size_t log_snapshot_oldest_first(char out[][kLogLineBytes], size_t max_lines) {
+    if (out == nullptr || max_lines == 0) return 0;
+    LogLock lock;
+    const size_t n = s_log_total < max_lines ? s_log_total : max_lines;
+    const size_t start_offset = s_log_total - n;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t off = s_log_total - 1U - (start_offset + i);
+        const size_t idx =
+            (s_log_head + kLogRingCapacity - 1U - off) % kLogRingCapacity;
+        memcpy(out[i], s_log_ring[idx], kLogLineBytes);
+    }
+    return n;
+}
+
 void log_clear() {
+    LogLock lock;
     s_log_head = 0;
     s_log_total = 0;
 }
 
 void copy_recent_logs_to_state(State * state) {
     if (state == nullptr) return;
+    LogLock lock;
     const size_t count = s_log_total < 5U ? s_log_total : 5U;
     state->log_line_count = static_cast<uint8_t>(count);
     for (size_t i = 0; i < 5U; ++i) {
         if (i < count) {
-            // Newest-last or newest-first: show most recent 5 oldest->newest so bottom is latest.
-            const char * line = log_newest(count - 1U - i);
-            snprintf(state->log_lines[i], sizeof(state->log_lines[i]), "%s", line);
+            const size_t off = count - 1U - i;
+            const size_t idx =
+                (s_log_head + kLogRingCapacity - 1U - off) % kLogRingCapacity;
+            snprintf(state->log_lines[i], sizeof(state->log_lines[i]), "%s",
+                     s_log_ring[idx]);
         } else {
             state->log_lines[i][0] = '\0';
         }
@@ -411,86 +959,219 @@ void copy_recent_logs_to_state(State * state) {
 }
 
 bool parse_watch_config_json(const char * json, size_t length, WatchConfig * config,
-                             bool allow_credentials) {
-    if (json == nullptr || length == 0 || config == nullptr) return false;
+                             bool allow_credentials, char * error_out,
+                             size_t error_out_size) {
+    if (json == nullptr || length == 0 || config == nullptr) {
+        set_error(error_out, error_out_size, "empty_payload");
+        return false;
+    }
     JsonDocument doc;
     if (deserializeJson(doc, json, length) || !doc.is<JsonObject>()) {
+        set_error(error_out, error_out_size, "invalid_json");
         return false;
     }
 
-    if (doc["city"].is<const char *>()) {
-        copy_sanitized_upper(doc["city"].as<const char *>(), config->city, sizeof(config->city));
-        if (config->city[0] == '\0') snprintf(config->city, sizeof(config->city), "ZURICH");
-    }
-    if (doc["lat"].is<double>() || doc["latitude"].is<double>()) {
-        const double lat = doc["lat"].is<double>() ? doc["lat"].as<double>()
-                                                   : doc["latitude"].as<double>();
-        if (isfinite(lat) && ((lat >= -90.0 && lat <= 90.0) || lat == 999.0)) {
-            config->latitude = lat;
+    JsonObjectConst obj = doc.as<JsonObjectConst>();
+    WatchConfig candidate = *config;
+
+    if (obj.containsKey("city")) {
+        if (!obj["city"].is<const char *>()) {
+            set_error(error_out, error_out_size, "invalid_city");
+            return false;
+        }
+        copy_sanitized_upper(obj["city"].as<const char *>(),
+                             candidate.city, sizeof(candidate.city));
+        if (candidate.city[0] == '\0') {
+            snprintf(candidate.city, sizeof(candidate.city), "ZURICH");
         }
     }
-    if (doc["lon"].is<double>() || doc["longitude"].is<double>()) {
-        const double lon = doc["lon"].is<double>() ? doc["lon"].as<double>()
-                                                   : doc["longitude"].as<double>();
-        if (isfinite(lon) && ((lon >= -180.0 && lon <= 180.0) || lon == 999.0)) {
-            config->longitude = lon;
+
+    if (obj.containsKey("lat") || obj.containsKey("latitude")) {
+        const JsonVariantConst v =
+            obj.containsKey("lat") ? obj["lat"] : obj["latitude"];
+        if (!v.is<double>()) {
+            set_error(error_out, error_out_size, "invalid_lat");
+            return false;
         }
-    }
-    if (doc["tz"].is<const char *>() || doc["timezone"].is<const char *>()) {
-        const char * tz = doc["tz"].is<const char *>() ? doc["tz"].as<const char *>()
-                                                       : doc["timezone"].as<const char *>();
-        if (tz != nullptr && tz[0] != '\0') {
-            copy_ascii(tz, config->timezone, sizeof(config->timezone));
+        const double lat = v.as<double>();
+        if (!isfinite(lat) || !((lat >= -90.0 && lat <= 90.0) || lat == 999.0)) {
+            set_error(error_out, error_out_size, "invalid_lat");
+            return false;
         }
+        candidate.latitude = lat;
     }
+
+    if (obj.containsKey("lon") || obj.containsKey("longitude")) {
+        const JsonVariantConst v =
+            obj.containsKey("lon") ? obj["lon"] : obj["longitude"];
+        if (!v.is<double>()) {
+            set_error(error_out, error_out_size, "invalid_lon");
+            return false;
+        }
+        const double lon = v.as<double>();
+        if (!isfinite(lon) || !((lon >= -180.0 && lon <= 180.0) || lon == 999.0)) {
+            set_error(error_out, error_out_size, "invalid_lon");
+            return false;
+        }
+        candidate.longitude = lon;
+    }
+
+    if (obj.containsKey("tz") || obj.containsKey("timezone")) {
+        const JsonVariantConst v =
+            obj.containsKey("tz") ? obj["tz"] : obj["timezone"];
+        if (!v.is<const char *>()) {
+            set_error(error_out, error_out_size, "invalid_tz");
+            return false;
+        }
+        const char * tz = v.as<const char *>();
+        if (tz == nullptr || tz[0] == '\0' ||
+            !is_valid_ascii_text(tz, sizeof(candidate.timezone) - 1U) ||
+            !validate_posix_tz(tz)) {
+            set_error(error_out, error_out_size, "invalid_tz");
+            return false;
+        }
+        snprintf(candidate.timezone, sizeof(candidate.timezone), "%s", tz);
+    }
+
     if (allow_credentials) {
-        if (doc["ssid"].is<const char *>() || doc["wifi_ssid"].is<const char *>()) {
-            const char * ssid = doc["ssid"].is<const char *>()
-                                    ? doc["ssid"].as<const char *>()
-                                    : doc["wifi_ssid"].as<const char *>();
-            copy_ascii(ssid, config->wifi_ssid, sizeof(config->wifi_ssid));
-        }
-        const char * pass_key = doc["pass"].is<const char *>() ? "pass"
-                              : (doc["password"].is<const char *>() ? "password"
-                              : (doc["wifi_password"].is<const char *>() ? "wifi_password" : nullptr));
-        if (pass_key != nullptr) {
-            const char * pass = doc[pass_key].as<const char *>();
-            if (pass != nullptr && pass[0] != '\0') {
-                copy_ascii(pass, config->wifi_password, sizeof(config->wifi_password));
+        bool ssid_changed = false;
+        if (obj.containsKey("ssid") || obj.containsKey("wifi_ssid")) {
+            const JsonVariantConst v =
+                obj.containsKey("ssid") ? obj["ssid"] : obj["wifi_ssid"];
+            if (!v.is<const char *>()) {
+                set_error(error_out, error_out_size, "invalid_ssid");
+                return false;
+            }
+            const char * ssid = v.as<const char *>();
+            if (!is_valid_utf8_ssid(ssid, sizeof(candidate.wifi_ssid) - 1U)) {
+                set_error(error_out, error_out_size, "invalid_ssid");
+                return false;
+            }
+            ssid_changed = (strcmp(candidate.wifi_ssid, ssid) != 0);
+            snprintf(candidate.wifi_ssid, sizeof(candidate.wifi_ssid), "%s", ssid);
+            if (ssid_changed || candidate.wifi_ssid[0] == '\0') {
+                candidate.wifi_password[0] = '\0';
             }
         }
+
+        bool clear_pass = false;
+        if (obj.containsKey("clear_pass") || obj.containsKey("wifi_open")) {
+            const JsonVariantConst v = obj.containsKey("clear_pass")
+                                           ? obj["clear_pass"]
+                                           : obj["wifi_open"];
+            if (!v.is<bool>()) {
+                set_error(error_out, error_out_size, "invalid_clear_pass");
+                return false;
+            }
+            clear_pass = v.as<bool>();
+            if (clear_pass) {
+                candidate.wifi_password[0] = '\0';
+            }
+        }
+
+        const char * pass_key = obj.containsKey("pass") ? "pass"
+                              : (obj.containsKey("password") ? "password"
+                              : (obj.containsKey("wifi_password") ? "wifi_password" : nullptr));
+        if (pass_key != nullptr) {
+            const JsonVariantConst v = obj[pass_key];
+            if (!v.is<const char *>()) {
+                set_error(error_out, error_out_size, "invalid_password");
+                return false;
+            }
+            const char * pass = v.as<const char *>();
+            if (!is_valid_wifi_password(pass, sizeof(candidate.wifi_password) - 1U)) {
+                set_error(error_out, error_out_size, "invalid_password");
+                return false;
+            }
+            if (pass[0] != '\0') {
+                if (candidate.wifi_ssid[0] == '\0') {
+                    set_error(error_out, error_out_size, "password_without_ssid");
+                    return false;
+                }
+                snprintf(candidate.wifi_password, sizeof(candidate.wifi_password),
+                         "%s", pass);
+            }
+        }
+
+        if (candidate.wifi_ssid[0] == '\0') {
+            candidate.wifi_password[0] = '\0';
+        }
     }
-    if (doc["haptic"].is<bool>()) config->haptic_enabled = doc["haptic"].as<bool>();
-    if (doc["speaker"].is<bool>()) config->speaker_enabled = doc["speaker"].as<bool>();
-    if (doc["chime"].is<bool>()) config->hourly_chime = doc["chime"].as<bool>();
-    if (doc["tilt_wake"].is<bool>()) config->tilt_wake_enabled = doc["tilt_wake"].as<bool>();
-    if (doc["aod_s"].is<unsigned int>()) {
-        const unsigned int v = doc["aod_s"].as<unsigned int>();
-        config->aod_timeout_s = static_cast<uint16_t>(v > 600U ? 600U : v);
+
+    const auto parse_bool = [&](const char * key, bool * dst) -> bool {
+        if (!obj.containsKey(key)) return true;
+        if (!obj[key].is<bool>()) {
+            set_error(error_out, error_out_size, "invalid_bool");
+            return false;
+        }
+        *dst = obj[key].as<bool>();
+        return true;
+    };
+    if (!parse_bool("haptic", &candidate.haptic_enabled) ||
+        !parse_bool("speaker", &candidate.speaker_enabled) ||
+        !parse_bool("chime", &candidate.hourly_chime) ||
+        !parse_bool("tilt_wake", &candidate.tilt_wake_enabled) ||
+        !parse_bool("alarm_en", &candidate.alarm_enabled) ||
+        !parse_bool("quiet_h", &candidate.quiet_hours) ||
+        !parse_bool("retro", &candidate.retro_melody)) {
+        return false;
     }
-    if (doc["sleep_s"].is<unsigned int>()) {
-        const unsigned int v = doc["sleep_s"].as<unsigned int>();
-        config->sleep_timeout_s = static_cast<uint16_t>(v > 3600U ? 3600U : v);
+
+    const auto parse_uint = [&](const char * key, long min_v, long max_v,
+                                bool clamp_range, long * out_v) -> bool {
+        if (!obj.containsKey(key)) return false;
+        const JsonVariantConst v = obj[key];
+        if (!v.is<long>()) {
+            set_error(error_out, error_out_size, "invalid_number");
+            return false;
+        }
+        long val = v.as<long>();
+        if (val < 0) {
+            set_error(error_out, error_out_size, "invalid_number");
+            return false;
+        }
+        if (clamp_range) {
+            if (val < min_v) val = min_v;
+            if (val > max_v) val = max_v;
+        } else if (val < min_v || val > max_v) {
+            set_error(error_out, error_out_size, "out_of_range");
+            return false;
+        }
+        *out_v = val;
+        return true;
+    };
+
+    long num = 0;
+    if (obj.containsKey("aod_s")) {
+        if (!parse_uint("aod_s", 0, 600, true, &num)) return false;
+        candidate.aod_timeout_s = static_cast<uint16_t>(num);
     }
-    if (doc["timer_preset"].is<unsigned int>()) {
-        const unsigned int idx = doc["timer_preset"].as<unsigned int>();
-        if (idx < kTimerPresetCount) config->timer_preset_idx = static_cast<uint8_t>(idx);
+    if (obj.containsKey("sleep_s")) {
+        if (!parse_uint("sleep_s", 0, 3600, true, &num)) return false;
+        candidate.sleep_timeout_s = static_cast<uint16_t>(num);
     }
-    if (doc["el_s"].is<unsigned int>()) {
-        const unsigned int v = doc["el_s"].as<unsigned int>();
-        config->el_backlight_s = static_cast<uint8_t>(v < 2U ? 2U : (v > 30U ? 30U : v));
+    if (obj.containsKey("timer_preset")) {
+        if (!parse_uint("timer_preset", 0, kTimerPresetCount - 1, false, &num)) {
+            return false;
+        }
+        candidate.timer_preset_idx = static_cast<uint8_t>(num);
     }
-    if (doc["alarm_en"].is<bool>()) config->alarm_enabled = doc["alarm_en"].as<bool>();
-    if (doc["alarm_h"].is<unsigned int>()) {
-        const unsigned int h = doc["alarm_h"].as<unsigned int>();
-        if (h < 24U) config->alarm_hour = static_cast<uint8_t>(h);
+    if (obj.containsKey("el_s")) {
+        if (!parse_uint("el_s", kMinElBacklightS, kMaxElBacklightS, true, &num)) {
+            return false;
+        }
+        candidate.el_backlight_s = static_cast<uint8_t>(num);
     }
-    if (doc["alarm_m"].is<unsigned int>()) {
-        const unsigned int m = doc["alarm_m"].as<unsigned int>();
-        if (m < 60U) config->alarm_minute = static_cast<uint8_t>(m);
+    if (obj.containsKey("alarm_h")) {
+        if (!parse_uint("alarm_h", 0, 23, false, &num)) return false;
+        candidate.alarm_hour = static_cast<uint8_t>(num);
     }
-    if (doc["quiet_h"].is<bool>()) config->quiet_hours = doc["quiet_h"].as<bool>();
-    if (doc["retro"].is<bool>()) config->retro_melody = doc["retro"].as<bool>();
+    if (obj.containsKey("alarm_m")) {
+        if (!parse_uint("alarm_m", 0, 59, false, &num)) return false;
+        candidate.alarm_minute = static_cast<uint8_t>(num);
+    }
+
+    *config = candidate;
     return true;
 }
 
@@ -544,8 +1225,7 @@ uint16_t alarm_minutes_until(uint8_t now_hour, uint8_t now_minute,
 
 bool alarm_matches(const State & state, const WatchConfig & cfg) {
     return state.time_valid && cfg.alarm_enabled &&
-           state.hour == cfg.alarm_hour && state.minute == cfg.alarm_minute &&
-           state.second <= 1U;
+           state.hour == cfg.alarm_hour && state.minute == cfg.alarm_minute;
 }
 
 bool should_chime_at_hour(uint8_t hour, const WatchConfig & cfg) {
@@ -556,15 +1236,17 @@ bool should_chime_at_hour(uint8_t hour, const WatchConfig & cfg) {
 
 void alarm_cycle_hour(WatchConfig * cfg) {
     if (cfg == nullptr) return;
-    cfg->alarm_hour = static_cast<uint8_t>((cfg->alarm_hour + 1U) % 24U);
-    cfg->alarm_enabled = true;
+    cfg->alarm_hour = static_cast<uint8_t>(((cfg->alarm_hour % 24U) + 1U) % 24U);
 }
 
 void alarm_cycle_minute_step(WatchConfig * cfg, uint8_t step) {
     if (cfg == nullptr || step == 0U) return;
-    const uint8_t rounded = static_cast<uint8_t>((cfg->alarm_minute / step) * step);
-    cfg->alarm_minute = static_cast<uint8_t>((rounded + step) % 60U);
-    cfg->alarm_enabled = true;
+    const uint32_t cur_total =
+        static_cast<uint32_t>(cfg->alarm_hour % 24U) * 60U +
+        static_cast<uint32_t>(cfg->alarm_minute % 60U);
+    const uint32_t next_total = (cur_total + step) % 1440U;
+    cfg->alarm_hour = static_cast<uint8_t>(next_total / 60U);
+    cfg->alarm_minute = static_cast<uint8_t>(next_total % 60U);
 }
 
 }  // namespace watch

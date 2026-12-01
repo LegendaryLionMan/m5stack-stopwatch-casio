@@ -216,7 +216,8 @@ bool s_cached_wing_wifi = false;
 bool s_cached_wing_bt = false;
 
 bool s_wx_bay_cached = false;
-uint32_t s_cached_wx_sig = 0;
+WeatherBayKey s_cached_wx_key;
+uint32_t s_wx_bay_render_count = 0;
 
 uint16_t * alloc_rgb565_buffer(int32_t width, int32_t height) {
     const size_t bytes =
@@ -952,13 +953,14 @@ void draw_lcd_wind_or_rain_icon(uint16_t * buf, int32_t w, int32_t h, float x, f
     }
 }
 
-void draw_mini_hhmm(uint16_t * buf, int32_t w, int32_t h, float x, float y,
-                    bool valid, uint16_t minute_of_day, Rgb ink, Rgb ghost) {
+void draw_mini_pair(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                    bool valid, uint8_t left_val, uint8_t right_val,
+                    Rgb ink, Rgb ghost) {
     char text[6] = "--:--";
     if (valid) {
-        const unsigned hh = static_cast<unsigned>((minute_of_day / 60U) % 24U);
-        const unsigned mm = static_cast<unsigned>(minute_of_day % 60U);
-        snprintf(text, sizeof(text), "%02u:%02u", hh, mm);
+        snprintf(text, sizeof(text), "%02u:%02u",
+                 static_cast<unsigned>(left_val % 100U),
+                 static_cast<unsigned>(right_val % 100U));
     }
     const float dw = 12.5f;
     const float dh = 24.0f;
@@ -969,6 +971,13 @@ void draw_mini_hhmm(uint16_t * buf, int32_t w, int32_t h, float x, float y,
     fill_rect_aa(buf, w, h, x + 29.5f, y + 15.0f, 2.5f, 2.5f, valid ? ink : ghost);
     draw_7seg_digit(buf, w, h, x + 34.5f, y, dw, dh, sw, seven_seg_mask_for_char(text[3]), false, ink, ghost, 0.7f);
     draw_7seg_digit(buf, w, h, x + 49.5f, y, dw, dh, sw, seven_seg_mask_for_char(text[4]), false, ink, ghost, 0.7f);
+}
+
+void draw_mini_hhmm(uint16_t * buf, int32_t w, int32_t h, float x, float y,
+                    bool valid, uint16_t minute_of_day, Rgb ink, Rgb ghost) {
+    draw_mini_pair(buf, w, h, x, y, valid,
+                   static_cast<uint8_t>((minute_of_day / 60U) % 24U),
+                   static_cast<uint8_t>(minute_of_day % 60U), ink, ghost);
 }
 
 void draw_mini_3digit(uint16_t * buf, int32_t w, int32_t h, float x, float y,
@@ -1222,11 +1231,12 @@ int draw_lcd_canvas(const State & state, PartialRectList * partials) {
         draw_7seg_digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 222.0f + shift_x, big_y, 48.0f, 86.0f, 9.0f,
                         seven_seg_mask_for_char(big_chars[3]), false, aod_ink, aod_dim, 0.25f);
         if (state.battery_valid) {
-            const int filled = (state.battery_percent * 20) / 100;
+            const int filled =
+                aod_battery_bars(state.battery_valid, state.battery_percent);
             for (int b = 0; b < 20; ++b) {
                 fill_rect_aa(s_lcd_buf, kLcdCanvasW, kLcdCanvasH,
                              56.0f + b * 10.0f + shift_x, 174.0f + shift_y, 6.0f, 4.0f,
-                             b <= filled ? Rgb{66, 98, 120} : Rgb{18, 26, 34});
+                             b < filled ? Rgb{66, 98, 120} : Rgb{18, 26, 34});
             }
         }
         return 1;
@@ -1259,30 +1269,22 @@ int draw_lcd_canvas(const State & state, PartialRectList * partials) {
         sec_chars[1] = state.alarm_enabled ? 'n' : 'F';
         colon_lit = !state.alarm_ringing || ((state.second % 2U) == 0U);
     } else if (s_mode == FaceMode::Stopwatch) {
-        const uint32_t total_cs = state.stopwatch_ms / 10U;
-        const uint32_t total_sec = total_cs / 100U;
-        const uint32_t mins = (total_sec / 60U) % 100U;
-        const uint32_t secs = total_sec % 60U;
-        const uint32_t cs = total_cs % 100U;
-        big_chars[0] = static_cast<char>('0' + (mins / 10U));
-        big_chars[1] = static_cast<char>('0' + (mins % 10U));
-        big_chars[2] = static_cast<char>('0' + (secs / 10U));
-        big_chars[3] = static_cast<char>('0' + (secs % 10U));
-        sec_chars[0] = static_cast<char>('0' + (cs / 10U));
-        sec_chars[1] = static_cast<char>('0' + (cs % 10U));
+        const MmSsCs stw = split_mm_ss_cs(state.stopwatch_ms);
+        big_chars[0] = static_cast<char>('0' + (stw.minutes / 10U));
+        big_chars[1] = static_cast<char>('0' + (stw.minutes % 10U));
+        big_chars[2] = static_cast<char>('0' + (stw.seconds / 10U));
+        big_chars[3] = static_cast<char>('0' + (stw.seconds % 10U));
+        sec_chars[0] = static_cast<char>('0' + (stw.centiseconds / 10U));
+        sec_chars[1] = static_cast<char>('0' + (stw.centiseconds % 10U));
         colon_lit = true;
     } else if (s_mode == FaceMode::Timer) {
-        const uint32_t rem_ms = state.timer_remaining_ms;
-        const uint32_t disp_sec = (rem_ms == 0U) ? 0U : ((rem_ms + 999U) / 1000U);
-        const uint32_t mins = (disp_sec / 60U) % 100U;
-        const uint32_t secs = disp_sec % 60U;
-        const uint32_t cs = (rem_ms % 1000U) / 10U;
-        big_chars[0] = static_cast<char>('0' + (mins / 10U));
-        big_chars[1] = static_cast<char>('0' + (mins % 10U));
-        big_chars[2] = static_cast<char>('0' + (secs / 10U));
-        big_chars[3] = static_cast<char>('0' + (secs % 10U));
-        sec_chars[0] = static_cast<char>('0' + (cs / 10U));
-        sec_chars[1] = static_cast<char>('0' + (cs % 10U));
+        const MmSsCs tmr = split_mm_ss_cs(state.timer_remaining_ms);
+        big_chars[0] = static_cast<char>('0' + (tmr.minutes / 10U));
+        big_chars[1] = static_cast<char>('0' + (tmr.minutes % 10U));
+        big_chars[2] = static_cast<char>('0' + (tmr.seconds / 10U));
+        big_chars[3] = static_cast<char>('0' + (tmr.seconds % 10U));
+        sec_chars[0] = static_cast<char>('0' + (tmr.centiseconds / 10U));
+        sec_chars[1] = static_cast<char>('0' + (tmr.centiseconds % 10U));
         colon_lit = !state.timer_finished || ((state.second % 2U) == 0U);
     } else if (state.time_valid) {
         big_chars[0] = static_cast<char>('0' + ((state.hour / 10U) % 10U));
@@ -1605,14 +1607,11 @@ int draw_lcd_canvas(const State & state, PartialRectList * partials) {
     if (s_mode == FaceMode::Stopwatch && state.lap_count > 0U) {
         const uint8_t view =
             state.lap_view < state.lap_count ? state.lap_view : 0U;
-        const uint32_t lap_ms = state.laps_ms[view];
-        const uint32_t lap_cs = (lap_ms / 10U) % 100U;
-        const uint32_t lap_sec = lap_ms / 1000U;
-        const uint16_t lap_mm_ss = static_cast<uint16_t>(((lap_sec / 60U) % 24U) * 60U + (lap_sec % 60U));
-        draw_mini_hhmm(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
-                       true, lap_mm_ss, ink, ghost);
+        const MmSsCs lap = split_mm_ss_cs(state.laps_ms[view]);
+        draw_mini_pair(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 34.0f, row3_y,
+                       true, lap.minutes, lap.seconds, ink, ghost);
         draw_mini_2digit(s_lcd_buf, kLcdCanvasW, kLcdCanvasH, 130.0f, row3_y,
-                         true, static_cast<uint8_t>(lap_cs), ink, ghost);
+                         true, lap.centiseconds, ink, ghost);
     } else if (s_mode == FaceMode::Timer) {
         const uint16_t preset_min =
             static_cast<uint16_t>(kTimerPresetSeconds[state.timer_preset_idx < kTimerPresetCount ? state.timer_preset_idx : 3U] / 60U);
@@ -1929,16 +1928,38 @@ uint32_t compute_outer_ui_sig(const State & st) {
     mix(static_cast<uint32_t>(s_el_on));
     mix(static_cast<uint32_t>(s_forecast_page));
     mix(static_cast<uint32_t>(st.safe_mode));
+    mix(static_cast<uint32_t>(st.time_valid));
     mix(static_cast<uint32_t>(st.wifi_connected));
     mix(static_cast<uint32_t>(st.wifi_rssi));
     mix(static_cast<uint32_t>(st.bluetooth_enabled));
     mix(static_cast<uint32_t>(st.imu_available));
     mix(static_cast<uint32_t>(st.step_count));
+    mix(static_cast<uint32_t>(st.year));
     mix(static_cast<uint32_t>(st.day));
     mix(static_cast<uint32_t>(st.month));
     mix(static_cast<uint32_t>(st.hour));
+    mix(static_cast<uint32_t>(st.alarm_enabled));
+    mix(static_cast<uint32_t>(st.alarm_ringing));
+    mix(static_cast<uint32_t>(st.quiet_hours));
+    mix(static_cast<uint32_t>(st.stopwatch_running));
+    mix(static_cast<uint32_t>(st.lap_count));
+    mix(static_cast<uint32_t>(st.lap_view));
+    mix(static_cast<uint32_t>(st.timer_running));
+    mix(static_cast<uint32_t>(st.timer_finished));
+    mix(static_cast<uint32_t>(st.timer_preset_idx));
+    mix(static_cast<uint32_t>(st.segment_test_active));
+    mix(static_cast<uint32_t>(st.sys_subpage));
+    mix(static_cast<uint32_t>(st.portal_active));
+    mix(static_cast<uint32_t>(st.coredump_present));
+    mix(static_cast<uint32_t>(st.sound_enabled));
+    mix(static_cast<uint32_t>(st.haptic_enabled));
+    mix(static_cast<uint32_t>(st.hourly_chime));
+    mix(static_cast<uint32_t>(st.tilt_wake_enabled));
     mix(static_cast<uint32_t>(st.weather.sun_times_valid));
     mix(static_cast<uint32_t>(st.weather.sunrise_minute));
+    mix(static_cast<uint32_t>(st.weather.sunset_minute));
+    mix(static_cast<uint32_t>(st.weather.wind_valid));
+    mix(static_cast<uint32_t>(st.weather.precip_valid));
     mix(static_cast<uint32_t>(st.weather.current_valid));
     mix(static_cast<uint32_t>(st.weather.weather_code));
     mix(static_cast<uint32_t>(lroundf(st.weather.temperature_c)));
@@ -1950,6 +1971,9 @@ uint32_t compute_outer_ui_sig(const State & st) {
     }
     for (size_t i = 0; i < sizeof(st.city) && st.city[i] != '\0'; ++i) {
         mix(static_cast<uint8_t>(st.city[i]));
+    }
+    for (size_t i = 0; i < sizeof(st.portal_key) && st.portal_key[i] != '\0'; ++i) {
+        mix(static_cast<uint8_t>(st.portal_key[i]));
     }
     return h;
 }
@@ -2017,9 +2041,12 @@ void refresh_ui() {
         lv_obj_invalidate(s_lcd_canvas);
     }
 
+    const WeatherBayKey next_wx_key = compute_weather_bay_key(st, s_forecast_page);
+    const bool wx_bay_dirty = (!s_wx_bay_cached || next_wx_key != s_cached_wx_key);
+
     const uint32_t outer_sig = compute_outer_ui_sig(st);
     const bool outer_same = (s_outer_sig_valid && outer_sig == s_prev_outer_sig);
-    if (outer_same && lcd_dirty != 1) {
+    if (outer_same && lcd_dirty != 1 && !wx_bay_dirty) {
         return;
     }
     s_prev_outer_sig = outer_sig;
@@ -2039,23 +2066,10 @@ void refresh_ui() {
         lv_obj_invalidate(s_right_wing_canvas);
     }
 
-    uint32_t wx_sig = static_cast<uint32_t>(s_forecast_page) ^
-                      (static_cast<uint32_t>(st.weather.current_valid) << 3) ^
-                      (static_cast<uint32_t>(st.weather.weather_code) << 4) ^
-                      (static_cast<uint32_t>(st.weather.sun_times_valid) << 12) ^
-                      (static_cast<uint32_t>(st.day) << 13) ^
-                      (static_cast<uint32_t>(st.month) << 18) ^
-                      (static_cast<uint32_t>(st.hour) << 22) ^
-                      (static_cast<uint32_t>(st.weather.sunrise_minute & 0x3F) << 27);
-    if (s_forecast_page >= 1 && s_forecast_page <= 3) {
-        const auto & fc = st.weather.hourly[s_forecast_page - 1];
-        wx_sig ^= (static_cast<uint32_t>(fc.valid) << 2) ^
-                  (static_cast<uint32_t>(fc.weather_code) << 16) ^
-                  (static_cast<uint32_t>(fc.hour) << 24);
-    }
-    if (!s_wx_bay_cached || wx_sig != s_cached_wx_sig) {
+    if (wx_bay_dirty) {
         s_wx_bay_cached = true;
-        s_cached_wx_sig = wx_sig;
+        s_cached_wx_key = next_wx_key;
+        ++s_wx_bay_render_count;
         draw_weather_bay(st);
         lv_obj_invalidate(s_weather_canvas);
     }
@@ -2200,19 +2214,29 @@ void refresh_ui() {
                 }
             }
         } else {
-            snprintf(lines[0], sizeof(lines[0]), "WEB & USB SETUP HUB (3/3)");
-            snprintf(lines[1], sizeof(lines[1]), "PORTAL: %s",
-                     st.portal_active ? (st.portal_ip[0] != '\0' ? st.portal_ip : "192.168.4.1")
-                                      : "OFF (HOLD B: AP)");
-            snprintf(lines[2], sizeof(lines[2]), "SND:%s HAP:%s CHM:%s TLT:%s",
-                     st.sound_enabled ? "Y" : "N",
-                     st.haptic_enabled ? "Y" : "N",
-                     st.hourly_chime ? "Y" : "N",
-                     st.tilt_wake_enabled ? "Y" : "N");
-            snprintf(lines[3], sizeof(lines[3]), "STK HWM:%u  STRIKES:%u",
-                     static_cast<unsigned>(st.stack_hwm_words),
-                     static_cast<unsigned>(st.boot_strikes));
-            snprintf(lines[4], sizeof(lines[4]), "HTML HUB: USB COM OR WI-FI");
+            if (st.portal_active) {
+                snprintf(lines[0], sizeof(lines[0]), "AP: %s",
+                         st.portal_ssid[0] != '\0' ? st.portal_ssid : "CASIO-SW");
+                snprintf(lines[1], sizeof(lines[1]), "AP PW: %s",
+                         st.portal_pass[0] != '\0' ? st.portal_pass : "--------");
+                snprintf(lines[2], sizeof(lines[2]), "URL: http://%s",
+                         st.portal_ip[0] != '\0' ? st.portal_ip : "192.168.4.1");
+                snprintf(lines[3], sizeof(lines[3]), "SETUP KEY: %s",
+                         st.portal_key[0] != '\0' ? st.portal_key : "--------");
+                snprintf(lines[4], sizeof(lines[4]), "HOLD B: CLOSE PORTAL");
+            } else {
+                snprintf(lines[0], sizeof(lines[0]), "WEB & USB SETUP HUB (3/3)");
+                snprintf(lines[1], sizeof(lines[1]), "PORTAL: OFF (HOLD B: AP)");
+                snprintf(lines[2], sizeof(lines[2]), "SND:%s HAP:%s CHM:%s TLT:%s",
+                         st.sound_enabled ? "Y" : "N",
+                         st.haptic_enabled ? "Y" : "N",
+                         st.hourly_chime ? "Y" : "N",
+                         st.tilt_wake_enabled ? "Y" : "N");
+                snprintf(lines[3], sizeof(lines[3]), "STK HWM:%u  STRIKES:%u",
+                         static_cast<unsigned>(st.stack_hwm_words),
+                         static_cast<unsigned>(st.boot_strikes));
+                snprintf(lines[4], sizeof(lines[4]), "HTML HUB: USB COM OR WI-FI");
+            }
         }
         for (int i = 0; i < 5; ++i) {
             set_label_text_if_changed(s_sys_lines[i], lines[i]);
@@ -2458,8 +2482,37 @@ void create(lv_obj_t * parent) {
     s_has_state = false;
     s_prev_lcd = LcdFastKey{};
     s_prev_aod_ui = false;
+    s_wx_bay_cached = false;
+    s_cached_wx_key = WeatherBayKey{};
+    s_wx_bay_render_count = 0;
     reset_static_flags();
     set_state(State{});
+}
+
+WeatherBayKey compute_weather_bay_key(const State & state, uint8_t forecast_page) {
+    WeatherBayKey key{};
+    key.valid = true;
+    key.forecast_page = forecast_page;
+    key.time_valid = state.time_valid;
+    key.moon_phase =
+        state.time_valid ? moon_phase_eighths(state.year, state.month, state.day) : 3U;
+    key.sun_times_valid = state.weather.sun_times_valid;
+    key.sunrise_minute = state.weather.sunrise_minute;
+    key.sunset_minute = state.weather.sunset_minute;
+    key.wx_valid = state.weather.current_valid;
+    key.wx_code = state.weather.weather_code;
+    key.target_hour = state.time_valid ? state.hour : 14U;
+    if (forecast_page >= 1U && forecast_page <= 3U &&
+        state.weather.hourly[forecast_page - 1U].valid) {
+        key.wx_valid = true;
+        key.wx_code = state.weather.hourly[forecast_page - 1U].weather_code;
+        key.target_hour = state.weather.hourly[forecast_page - 1U].hour;
+    }
+    return key;
+}
+
+uint32_t weather_bay_render_count() {
+    return s_wx_bay_render_count;
 }
 
 void set_state(const State & state) {

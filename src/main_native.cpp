@@ -9,6 +9,7 @@
 #include <string.h>
 #include <vector>
 
+#include "hw/device_portal.h"
 #include "ui/watch_face.h"
 #include "watch/watch_state.h"
 
@@ -446,23 +447,63 @@ bool run_tests() {
     snprintf(cfg.wifi_password, sizeof(cfg.wifi_password), "%s", "Secret99");
     const char cfg_patch[] =
         "{\"city\":\"geneva\",\"lat\":46.2044,\"lon\":6.1432,"
-        "\"haptic\":false,\"chime\":false,\"aod_s\":15,\"timer_preset\":2,"
+        "\"haptic\":false,\"chime\":false,\"aod_s\":15,\"el_s\":1,\"timer_preset\":2,"
         "\"ssid\":\"NewNet\",\"pass\":\"\"}";
-    const bool patch_blocked = watch::parse_watch_config_json(
-        cfg_patch, sizeof(cfg_patch) - 1, &cfg, false);
-    const bool ssid_kept_on_non_cred = strcmp(cfg.wifi_ssid, "KeepNet") == 0;
+    char err_msg[96] = {};
+    const bool non_cred_ok = watch::parse_watch_config_json(
+        cfg_patch, sizeof(cfg_patch) - 1, &cfg, false, err_msg, sizeof(err_msg));
+    const bool cred_kept_on_non_cred =
+        strcmp(cfg.wifi_ssid, "KeepNet") == 0 &&
+        strcmp(cfg.wifi_password, "Secret99") == 0;
     const bool patch_allowed = watch::parse_watch_config_json(
-        cfg_patch, sizeof(cfg_patch) - 1, &cfg, true);
+        cfg_patch, sizeof(cfg_patch) - 1, &cfg, true, err_msg, sizeof(err_msg));
+    const bool ssid_change_dropped_pass =
+        strcmp(cfg.wifi_ssid, "NewNet") == 0 && cfg.wifi_password[0] == '\0' &&
+        cfg.el_backlight_s == watch::kMinElBacklightS;
+    const char same_ssid_pw[] = "{\"ssid\":\"NewNet\",\"pass\":\"FreshKey1\"}";
+    const bool set_new_pw = watch::parse_watch_config_json(
+        same_ssid_pw, sizeof(same_ssid_pw) - 1, &cfg, true);
+    const char same_ssid_blank[] = "{\"ssid\":\"NewNet\",\"pass\":\"\"}";
+    const bool kept_same_pw = watch::parse_watch_config_json(
+        same_ssid_blank, sizeof(same_ssid_blank) - 1, &cfg, true) &&
+        strcmp(cfg.wifi_password, "FreshKey1") == 0;
     char masked[512];
     const bool masked_ok = watch::format_watch_config_json(cfg, true, masked, sizeof(masked));
-    check("parses WatchConfig JSON safely and masks password on export",
-          patch_blocked && ssid_kept_on_non_cred && patch_allowed &&
+    const char clear_pw_json[] = "{\"ssid\":\"NewNet\",\"clear_pass\":true,\"el_s\":99}";
+    const bool open_net_ok = watch::parse_watch_config_json(
+        clear_pw_json, sizeof(clear_pw_json) - 1, &cfg, true) &&
+        cfg.wifi_password[0] == '\0' && cfg.el_backlight_s == watch::kMaxElBacklightS;
+    const char utf8_ssid_json[] =
+        "{\"ssid\":\"Caf\xC3\xA9 \xE2\x98\x95\",\"pass\":\"\"}";
+    const bool utf8_ssid_ok = watch::parse_watch_config_json(
+        utf8_ssid_json, sizeof(utf8_ssid_json) - 1, &cfg, true) &&
+        strcmp(cfg.wifi_ssid, "Caf\xC3\xA9 \xE2\x98\x95") == 0 &&
+        cfg.wifi_password[0] == '\0';
+    watch::WatchConfig before_bad = cfg;
+    const char bad_utf8_json[] = "{\"ssid\":\"Bad\xFFNet\"}";
+    err_msg[0] = '\0';
+    const bool bad_utf8_rejected =
+        !watch::parse_watch_config_json(bad_utf8_json, sizeof(bad_utf8_json) - 1,
+                                        &cfg, true, err_msg, sizeof(err_msg)) &&
+        err_msg[0] != '\0' && strcmp(cfg.wifi_ssid, before_bad.wifi_ssid) == 0;
+    const char bad_pass_json[] = "{\"ssid\":\"NewNet\",\"pass\":\"bad\\nkey\"}";
+    err_msg[0] = '\0';
+    const bool bad_pass_rejected =
+        !watch::parse_watch_config_json(bad_pass_json, sizeof(bad_pass_json) - 1,
+                                        &cfg, true, err_msg, sizeof(err_msg)) &&
+        err_msg[0] != '\0' && strcmp(cfg.wifi_ssid, before_bad.wifi_ssid) == 0;
+    check("parses WatchConfig JSON safely, supports UTF-8/open SSID, and masks secrets",
+          non_cred_ok && cred_kept_on_non_cred && patch_allowed &&
+          ssid_change_dropped_pass && set_new_pw && kept_same_pw &&
           strcmp(cfg.city, "GENEVA") == 0 && !cfg.haptic_enabled &&
           !cfg.hourly_chime && cfg.aod_timeout_s == 15 &&
-          cfg.timer_preset_idx == 2 && strcmp(cfg.wifi_ssid, "NewNet") == 0 &&
-          strcmp(cfg.wifi_password, "Secret99") == 0 &&
-          masked_ok && strstr(masked, "Secret99") == nullptr &&
-          strstr(masked, "\"wifi_set\":true") != nullptr,
+          cfg.timer_preset_idx == 2 &&
+          masked_ok && strstr(masked, "FreshKey1") == nullptr &&
+          strstr(masked, "\"wifi_set\":true") != nullptr &&
+          open_net_ok && utf8_ssid_ok && bad_utf8_rejected && bad_pass_rejected &&
+          watch::clamp_el_backlight_s(0) == 2 &&
+          watch::clamp_el_backlight_s(30) == 30 &&
+          watch::clamp_el_backlight_s(60) == 30,
           &passed, &failed);
 
     watch::WatchConfig alm_cfg;
@@ -493,6 +534,236 @@ bool run_tests() {
           mins_overnight == 465 && chime_quiet_blocked && chime_day_allowed &&
           alm_fires && alm_cfg.alarm_hour == 8 && alm_cfg.alarm_minute == 35 &&
           bullseye_ok,
+          &passed, &failed);
+
+    watch::WatchConfig step_cfg;
+    step_cfg.alarm_enabled = false;
+    step_cfg.alarm_hour = 7;
+    step_cfg.alarm_minute = 55;
+    watch::alarm_cycle_minute_step(&step_cfg, 5);
+    const bool carry_hour_ok = step_cfg.alarm_hour == 8 && step_cfg.alarm_minute == 0 &&
+                               !step_cfg.alarm_enabled;
+    step_cfg.alarm_hour = 23;
+    step_cfg.alarm_minute = 50;
+    step_cfg.alarm_enabled = true;
+    watch::alarm_cycle_minute_step(&step_cfg, 15);
+    const bool carry_mid_ok = step_cfg.alarm_hour == 0 && step_cfg.alarm_minute == 5 &&
+                              step_cfg.alarm_enabled;
+    step_cfg.alarm_hour = 7;
+    step_cfg.alarm_minute = 32;
+    watch::alarm_cycle_minute_step(&step_cfg, 5);
+    const bool add_unaligned_ok = step_cfg.alarm_hour == 7 && step_cfg.alarm_minute == 37 &&
+                                  step_cfg.alarm_enabled;
+    step_cfg.alarm_hour = 23;
+    step_cfg.alarm_enabled = false;
+    watch::alarm_cycle_hour(&step_cfg);
+    const bool hour_preserve_ok = step_cfg.alarm_hour == 0 && !step_cfg.alarm_enabled;
+    check("carries alarm minutes across hour/midnight and preserves armed state",
+          carry_hour_ok && carry_mid_ok && add_unaligned_ok && hour_preserve_ok,
+          &passed, &failed);
+
+    static constexpr const char * kZurichTz = "CET-1CEST,M3.5.0,M10.5.0/3";
+    watch::WatchConfig sched_cfg;
+    sched_cfg.alarm_enabled = true;
+    sched_cfg.alarm_hour = 7;
+    sched_cfg.alarm_minute = 30;
+    watch::AlarmKey latch;
+    watch::AlarmOccurrence occ;
+    const int64_t late_min_utc = watch::utc_ymdhms_to_epoch(2026, 1, 15, 6, 30, 45);
+    const bool awake_late_fires =
+        watch::evaluate_awake_alarm(late_min_utc, kZurichTz, sched_cfg, &latch, &occ);
+    const bool awake_same_min_dedup =
+        !watch::evaluate_awake_alarm(late_min_utc + 10, kZurichTz, sched_cfg, &latch, nullptr);
+    watch::AlarmKey wake_latch;
+    watch::AlarmOccurrence pending_occ;
+    const int64_t pre_wake_utc = watch::utc_ymdhms_to_epoch(2026, 1, 15, 6, 29, 0);
+    const uint32_t wake_s =
+        watch::alarm_sleep_seconds(pre_wake_utc, kZurichTz, sched_cfg, wake_latch, &pending_occ);
+    const bool timer_wake_latched =
+        watch::complete_timer_wake_alarm(sched_cfg, pending_occ, &wake_latch) &&
+        !watch::evaluate_awake_alarm(watch::utc_ymdhms_to_epoch(2026, 1, 15, 6, 30, 1),
+                                     kZurichTz, sched_cfg, &wake_latch, nullptr);
+    // Disable alarm, cross month boundary where Jan 15 (1+15=16) collides with
+    // Feb 14 (2+14=16) under naive sum, then re-enable and verify firing.
+    sched_cfg.alarm_enabled = false;
+    const bool disabled_mid_month_silent = !watch::evaluate_awake_alarm(
+        watch::utc_ymdhms_to_epoch(2026, 2, 1, 6, 30, 0),
+        kZurichTz, sched_cfg, &latch, nullptr);
+    sched_cfg.alarm_enabled = true;
+    const bool month_boundary_ok =
+        disabled_mid_month_silent &&
+        watch::evaluate_awake_alarm(watch::utc_ymdhms_to_epoch(2026, 2, 14, 6, 30, 0),
+                                    kZurichTz, sched_cfg, &latch, nullptr) &&
+        watch::evaluate_awake_alarm(watch::utc_ymdhms_to_epoch(2026, 2, 15, 6, 30, 0),
+                                    kZurichTz, sched_cfg, &latch, nullptr);
+    check("unifies awake and sleep alarm latch and avoids month-day collisions",
+          awake_late_fires && occ.key.month == 1 && occ.key.day == 15 &&
+          awake_same_min_dedup && wake_s == 60 && timer_wake_latched &&
+          month_boundary_ok,
+          &passed, &failed);
+
+    // Zurich spring-forward: 2026-03-29 02:00 CET -> 03:00 CEST.
+    watch::WatchConfig dst_cfg;
+    dst_cfg.alarm_enabled = true;
+    dst_cfg.alarm_hour = 3;
+    dst_cfg.alarm_minute = 30;
+    watch::AlarmKey empty_latch;
+    watch::AlarmOccurrence dst_occ;
+    const int64_t spring_before_utc = watch::utc_ymdhms_to_epoch(2026, 3, 29, 0, 59, 0);  // 01:59 CET
+    const uint32_t spring_330_s =
+        watch::alarm_sleep_seconds(spring_before_utc, kZurichTz, dst_cfg, empty_latch, &dst_occ);
+    dst_cfg.alarm_hour = 2;
+    dst_cfg.alarm_minute = 30;
+    const uint32_t spring_gap_s =
+        watch::alarm_sleep_seconds(spring_before_utc, kZurichTz, dst_cfg, empty_latch, &dst_occ);
+    watch::LocalDateTime gap_local;
+    watch::epoch_to_local(dst_occ.epoch_s, kZurichTz, &gap_local);
+
+    // Zurich fall-back: 2026-10-25 03:00 CEST -> 02:00 CET.
+    dst_cfg.alarm_hour = 3;
+    dst_cfg.alarm_minute = 30;
+    const int64_t fall_before_utc = watch::utc_ymdhms_to_epoch(2026, 10, 24, 23, 59, 0);  // 01:59 CEST
+    const uint32_t fall_330_s =
+        watch::alarm_sleep_seconds(fall_before_utc, kZurichTz, dst_cfg, empty_latch, &dst_occ);
+    dst_cfg.alarm_hour = 2;
+    dst_cfg.alarm_minute = 30;
+    watch::AlarmKey fall_latch;
+    const uint32_t fall_230_first_s =
+        watch::alarm_sleep_seconds(fall_before_utc, kZurichTz, dst_cfg, fall_latch, &dst_occ);
+    const bool fall_first_fires = watch::evaluate_awake_alarm(
+        watch::utc_ymdhms_to_epoch(2026, 10, 25, 0, 30, 5),  // 02:30:05 CEST
+        kZurichTz, dst_cfg, &fall_latch, nullptr);
+    const bool fall_second_suppressed = !watch::evaluate_awake_alarm(
+        watch::utc_ymdhms_to_epoch(2026, 10, 25, 1, 30, 5),  // 02:30:05 CET
+        kZurichTz, dst_cfg, &fall_latch, nullptr);
+    check("computes DST-aware Zurich alarm sleep across spring gap and fall-back",
+          spring_330_s == 1860 && spring_gap_s == 60 &&
+          gap_local.hour == 3 && gap_local.minute == 0 && gap_local.is_dst &&
+          fall_330_s == 9060 && fall_230_first_s == 1860 &&
+          fall_first_fires && fall_second_suppressed,
+          &passed, &failed);
+
+    const int64_t abs_utc = watch::utc_ymdhms_to_epoch(2026, 7, 15, 12, 0, 0);
+    watch::LocalDateTime tz_zurich, tz_ny;
+    const bool tz_switch_ok =
+        watch::epoch_to_local(abs_utc, kZurichTz, &tz_zurich) &&
+        watch::epoch_to_local(abs_utc, "EST5EDT,M3.2.0,M11.1.0", &tz_ny) &&
+        tz_zurich.hour == 14 && tz_ny.hour == 8 &&
+        watch::validate_posix_tz("JST-9") && !watch::validate_posix_tz("BADTZ");
+    check("applies timezone immediately offline without mutating UTC instant",
+          tz_switch_ok, &passed, &failed);
+
+    // Offline upgrade: legacy RTC stored 07:30:12 local Zurich time (CET +01:00 in Jan).
+    const int64_t legacy_winter_utc =
+        watch::rtc_fields_to_utc_epoch(2026, 1, 15, 7, 30, 12, false, kZurichTz);
+    const int64_t migrated_winter_utc =
+        watch::rtc_fields_to_utc_epoch(2026, 1, 15, 6, 30, 12, true, kZurichTz);
+    const int64_t legacy_summer_utc =
+        watch::rtc_fields_to_utc_epoch(2026, 7, 15, 7, 30, 12, false, kZurichTz);
+    watch::LocalDateTime rtc_winter_local, rtc_summer_local;
+    watch::epoch_to_local(legacy_winter_utc, kZurichTz, &rtc_winter_local);
+    watch::epoch_to_local(legacy_summer_utc, kZurichTz, &rtc_summer_local);
+    // Daily 07:30 alarm must match the converted 06:30 UTC instant, not shifted 08:30.
+    watch::AlarmKey rtc_latch;
+    const bool rtc_alarm_at_0730 = watch::evaluate_awake_alarm(
+        watch::utc_ymdhms_to_epoch(2026, 1, 15, 6, 30, 12),
+        kZurichTz, sched_cfg, &rtc_latch, nullptr);
+    check("preserves clock and alarm across legacy local-RTC upgrade and UTC boot",
+          legacy_winter_utc == watch::utc_ymdhms_to_epoch(2026, 1, 15, 6, 30, 12) &&
+          migrated_winter_utc == legacy_winter_utc &&
+          rtc_winter_local.hour == 7 && rtc_winter_local.minute == 30 &&
+          rtc_winter_local.second == 12 &&
+          legacy_summer_utc == watch::utc_ymdhms_to_epoch(2026, 7, 15, 5, 30, 12) &&
+          rtc_summer_local.hour == 7 && rtc_summer_local.minute == 30 &&
+          rtc_alarm_at_0730,
+          &passed, &failed);
+
+    watch::CountdownTimer active_timer;
+    watch::timer_init(&active_timer, 3);
+    const bool fresh_inactive = !watch::timer_session_active(active_timer);
+    watch::timer_toggle(&active_timer);
+    const bool running_active = watch::timer_session_active(active_timer);
+    watch::timer_tick(&active_timer, 1250);
+    watch::timer_toggle(&active_timer);  // pause mid-run
+    const bool paused_active = watch::timer_session_active(active_timer);
+    watch::timer_init(&active_timer, 1);  // changed preset applies cleanly on next session
+    const bool preset_applied = active_timer.preset_idx == 1 &&
+                                active_timer.remaining_ms == 180000U;
+    const watch::MmSsCs t_1458500 = watch::split_mm_ss_cs(1458500U);
+    const watch::MmSsCs c_2512340 = watch::split_mm_ss_cs(1512340U);
+    watch::hw::PortalEvents q;
+    q.enqueue_action(watch::hw::PortalAction::TimerToggle);
+    q.enqueue_action(watch::hw::PortalAction::TimerToggle);
+    q.enqueue_action(watch::hw::PortalAction::ApplyConfig);
+    q.enqueue_action(watch::hw::PortalAction::AlarmMin);
+    const bool fifo_ok =
+        q.action_count == 4 &&
+        q.actions[0] == watch::hw::PortalAction::TimerToggle &&
+        q.actions[1] == watch::hw::PortalAction::TimerToggle &&
+        q.actions[2] == watch::hw::PortalAction::ApplyConfig &&
+        q.actions[3] == watch::hw::PortalAction::AlarmMin;
+    const bool aod_bars_ok =
+        watch::aod_battery_bars(false, 80) == 0 &&
+        watch::aod_battery_bars(true, 0) == 0 &&
+        watch::aod_battery_bars(true, 5) == 1 &&
+        watch::aod_battery_bars(true, 92) == 18 &&
+        watch::aod_battery_bars(true, 100) == 20;
+    check("preserves timer state, formats mm:ss.cs & >24m splits, AOD bars, FIFO actions",
+          fresh_inactive && running_active && paused_active && preset_applied &&
+          t_1458500.minutes == 24 && t_1458500.seconds == 18 && t_1458500.centiseconds == 50 &&
+          c_2512340.minutes == 25 && c_2512340.seconds == 12 && c_2512340.centiseconds == 34 &&
+          fifo_ok && aod_bars_ok,
+          &passed, &failed);
+
+    lv_init();
+    lv_display_t * test_disp = lv_display_create(468, 468);
+    static uint32_t test_fb[468 * 8];
+    lv_display_set_flush_cb(test_disp, [](lv_display_t * d, const lv_area_t *, uint8_t *) {
+        lv_display_flush_ready(d);
+    });
+    lv_display_set_buffers(test_disp, test_fb, nullptr, sizeof(test_fb),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    watch::ui::create(lv_screen_active());
+    watch::ui::set_mode(watch::ui::FaceMode::Clock);
+    watch::State bay_st = demo_state();
+    bay_st.year = 2026;
+    bay_st.month = 6;
+    bay_st.day = 15;
+    bay_st.time_valid = true;
+    bay_st.weather.sun_times_valid = true;
+    bay_st.weather.sunrise_minute = 5u * 60u + 30u;
+    bay_st.weather.sunset_minute = 21u * 60u + 15u;
+    watch::ui::set_state(bay_st);
+    const uint32_t c0 = watch::ui::weather_bay_render_count();
+    // Changing outer-unrelated telemetry like humidity/wind/precip must not redraw weather bay.
+    bay_st.weather.humidity_percent = 91;
+    bay_st.weather.wind_kmh = 44;
+    bay_st.weather.precip_prob = 85;
+    watch::ui::set_state(bay_st);
+    const uint32_t c_after_hwp = watch::ui::weather_bay_render_count();
+    // Sunrise/sunset minute change (even with identical hour) must bypass outer cache & redraw.
+    bay_st.weather.sunrise_minute = 5u * 60u + 31u;
+    watch::ui::set_state(bay_st);
+    const uint32_t c_after_sunrise = watch::ui::weather_bay_render_count();
+    bay_st.weather.sunset_minute = 21u * 60u + 16u;
+    watch::ui::set_state(bay_st);
+    const uint32_t c_after_sunset = watch::ui::weather_bay_render_count();
+    // time_valid and lunar phase changes must also redraw weather bay.
+    bay_st.time_valid = false;
+    watch::ui::set_state(bay_st);
+    const uint32_t c_after_tv = watch::ui::weather_bay_render_count();
+    bay_st.time_valid = true;
+    watch::ui::set_state(bay_st);
+    const uint32_t c_after_tv2 = watch::ui::weather_bay_render_count();
+    bay_st.day = 22;  // distinct lunar phase eighth
+    watch::ui::set_state(bay_st);
+    const uint32_t c_after_moon = watch::ui::weather_bay_render_count();
+    check("invalidates WeatherBay on sunrise/sunset/time_valid/moon and skips humidity/wind/precip",
+          c_after_hwp == c0 && c_after_sunrise == c0 + 1 &&
+          c_after_sunset == c_after_sunrise + 1 &&
+          c_after_tv == c_after_sunset + 1 &&
+          c_after_tv2 == c_after_tv + 1 &&
+          c_after_moon == c_after_tv2 + 1,
           &passed, &failed);
 
     printf("Feature tests: %u passed, %u failed.\n", passed, failed);

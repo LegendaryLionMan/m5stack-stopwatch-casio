@@ -43,8 +43,9 @@ Throttle PMIC I2C polling to ~1 Hz (`1000 ms`) so I2C bus bandwidth stays clear 
        gpio_wakeup_disable(GPIO_NUM_1);
        gpio_wakeup_disable(GPIO_NUM_2);
        ```
+     - Check every `esp_err_t` returned by `gpio_wakeup_enable`, `esp_sleep_enable_gpio_wakeup`, `esp_sleep_enable_timer_wakeup`, and `esp_light_sleep_start()`. If an armed alarm's timer cannot be installed or sleep is rejected, clean up wake sources, restore the display, and return `WakeCause::Rejected` so the watch stays awake and preserves alarm handling. Report `WakeCause::Button` only when `esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO`.
      - Prefer `gpio_wakeup_enable` + `esp_sleep_enable_gpio_wakeup()` over `EXT1` for light sleep because it keeps `GPIO1/GPIO2` in normal digital IOMUX mode so `M5.BtnA` and `M5.BtnB` work immediately on resume. (Note: `M5.Power.lightSleep()` leaves `wakeupPin = 255` on StopWatch, so configure ESP-IDF wakeup explicitly.)
-     - After `esp_light_sleep_start()` returns, call `M5.Display.wakeup()`, reset `lv_tick_inc` baseline (`s_last_lv_tick_ms = millis()`), flush `M5.update()`, refresh RTC + PMIC state, and redraw LVGL immediately.
+     - After `esp_light_sleep_start()` returns, call `M5.Display.wakeup()`, reset `lv_tick_inc` and loop pacing baselines (`millis()`), flush `M5.update()`, refresh RTC + PMIC state, and redraw LVGL immediately.
 
 ## 3. Adaptive CPU Frequency Scaling & Loop Pacing
 
@@ -57,5 +58,5 @@ Throttle PMIC I2C polling to ~1 Hz (`1000 ms`) so I2C bus bandwidth stays clear 
 - **Bluetooth OFF by Default**: Unless your app explicitly requires BLE peripherals, omit BLE/NimBLE initialization cleanly. Keeping BLE off recovers ~80 KB internal SRAM (`~250 KB` free DRAM idle) and eliminates radio coexistence latency.
 - **Core-0 Non-Blocking 5-Minute Wi-Fi Bursts (`WIFI_STA -> Sync -> WIFI_OFF`)**:
   - Trigger Wi-Fi connection bursts on boot, after network config changes, and on a 5-minute interval (`kWifiSyncIntervalMs = 300000`) rather than keeping `Wi-Fi` connected continuously.
-  - Pin `WiFiClientSecure` / `HTTPClient` HTTPS fetches to a **Core 0** FreeRTOS task (`xTaskCreatePinnedToCore(..., 0)`, stack `8192`) so TLS handshakes never freeze Core 1 buttons or Chrono centiseconds.
-  - Call `setenv("TZ", tz, 1); tzset();` at boot, register `sntp_set_time_sync_notification_cb(...)` (`<esp_sntp.h>`) before `configTzTime()`, and require `sntp_packet_received` / `sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED` (with a `~5 s` timeout fallback) before updating `M5.Rtc` and running `WiFi.disconnect(true); WiFi.mode(WIFI_OFF)`. **Pitfall**: Never treat `getLocalTime() >= 2020` alone as proof of NTP completion—warm resets preserve stale POSIX epochs and would sleep Wi-Fi before SNTP arrives.
+  - Pin `WiFiClientSecure` / `HTTPClient` HTTPS fetches to a **Core 0** FreeRTOS task (`xTaskCreatePinnedToCore(..., 0)`, stack `8192`) using a bounded stream (`16 KiB` cap on decoded body bytes including chunked/unknown-length responses) and synchronize result publication with a spinlock/mutex so TLS handshakes never freeze Core 1 or race across cores.
+  - Call `setenv("TZ", tz, 1); tzset();` at boot, right after `M5.begin()` (`setSystemTimeFromRtc()`), and whenever `timezone` changes; store UTC (`gmtime_r`) into `M5.Rtc` and require `sntp_packet_received` / `sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED` (with a `~5 s` timeout fallback) before calling `WiFi.disconnect(true, true)` / `WiFi.mode(WIFI_OFF)`. **Pitfall**: Never treat `getLocalTime() >= 2020` alone as proof of NTP completion—warm resets preserve stale POSIX epochs and would sleep Wi-Fi before SNTP arrives.

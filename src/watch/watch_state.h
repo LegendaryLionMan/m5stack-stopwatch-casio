@@ -8,6 +8,8 @@ namespace watch {
 static constexpr size_t kMaxChronoLaps = 5;
 static constexpr uint8_t kTimerPresetCount = 4;
 static constexpr uint16_t kTimerPresetSeconds[kTimerPresetCount] = {60, 180, 300, 1500};
+static constexpr uint8_t kMinElBacklightS = 2;
+static constexpr uint8_t kMaxElBacklightS = 30;
 static constexpr size_t kLogRingCapacity = 24;
 static constexpr size_t kLogLineBytes = 64;
 
@@ -88,6 +90,9 @@ struct State {
     bool bluetooth_enabled = false;
     bool portal_active = false;
     char portal_ip[20] = "";
+    char portal_ssid[28] = "";
+    char portal_pass[16] = "";
+    char portal_key[16] = "";
 
     bool battery_valid = false;
     uint8_t battery_percent = 0;
@@ -138,6 +143,45 @@ struct State {
     Weather weather;
 };
 
+struct MmSsCs {
+    uint8_t minutes = 0;
+    uint8_t seconds = 0;
+    uint8_t centiseconds = 0;
+};
+
+struct LocalDateTime {
+    uint16_t year = 1970;
+    uint8_t month = 1;
+    uint8_t day = 1;
+    uint8_t hour = 0;
+    uint8_t minute = 0;
+    uint8_t second = 0;
+    uint8_t weekday = 4;  // Sunday is zero.
+    bool is_dst = false;
+    int32_t utc_offset_s = 0;
+};
+
+struct AlarmKey {
+    bool valid = false;
+    uint16_t year = 0;
+    uint8_t month = 0;
+    uint8_t day = 0;
+    uint8_t hour = 0;
+    uint8_t minute = 0;
+
+    bool operator==(const AlarmKey & o) const {
+        return valid == o.valid && year == o.year && month == o.month &&
+               day == o.day && hour == o.hour && minute == o.minute;
+    }
+    bool operator!=(const AlarmKey & o) const { return !(*this == o); }
+};
+
+struct AlarmOccurrence {
+    bool valid = false;
+    int64_t epoch_s = 0;
+    AlarmKey key;
+};
+
 bool valid_date(int year, int month, int day);
 bool valid_time(int hour, int minute, int second);
 uint8_t weekday_for_date(int year, int month, int day);
@@ -146,6 +190,9 @@ uint8_t display_hour(uint8_t hour, bool use_24_hour);
 bool format_clock(const State & state, bool use_24_hour, char * output,
                   size_t output_size);
 bool format_hhmm(uint16_t minute_of_day, char * output, size_t output_size);
+MmSsCs split_mm_ss_cs(uint32_t ms);
+uint8_t aod_battery_bars(bool battery_valid, uint8_t battery_percent);
+uint8_t clamp_el_backlight_s(uint32_t seconds);
 const char * weekday_name(uint8_t weekday);
 const char * weather_name(uint8_t weather_code);
 bool parse_open_meteo_json(const char * json, size_t length, Weather * output);
@@ -160,6 +207,33 @@ void timer_cycle_preset(CountdownTimer * timer);
 void timer_reset(CountdownTimer * timer);
 void timer_toggle(CountdownTimer * timer);
 bool timer_tick(CountdownTimer * timer, uint32_t dt_ms);
+bool timer_session_active(const CountdownTimer & timer);
+
+int64_t utc_ymdhms_to_epoch(int year, int month, int day, int hour, int minute,
+                            int second);
+void epoch_to_utc_ymdhms(int64_t epoch_s, LocalDateTime * out);
+bool validate_posix_tz(const char * tz_str);
+bool epoch_to_local(int64_t utc_epoch, const char * tz_str, LocalDateTime * out);
+int64_t resolve_local_datetime_epoch(int year, int month, int day, uint8_t hour,
+                                     uint8_t minute, uint8_t second,
+                                     const char * tz_str);
+int64_t resolve_local_alarm_epoch(int year, int month, int day, uint8_t hour,
+                                  uint8_t minute, const char * tz_str);
+int64_t rtc_fields_to_utc_epoch(int year, int month, int day, uint8_t hour,
+                                uint8_t minute, uint8_t second, bool rtc_is_utc,
+                                const char * tz_str);
+AlarmOccurrence next_alarm_occurrence(int64_t now_utc_epoch, const char * tz_str,
+                                      const WatchConfig & cfg,
+                                      const AlarmKey & latch);
+uint32_t alarm_sleep_seconds(int64_t now_utc_epoch, const char * tz_str,
+                             const WatchConfig & cfg, const AlarmKey & latch,
+                             AlarmOccurrence * out_occ = nullptr);
+bool evaluate_awake_alarm(int64_t now_utc_epoch, const char * tz_str,
+                          const WatchConfig & cfg, AlarmKey * latch,
+                          AlarmOccurrence * fired_occ = nullptr);
+bool complete_timer_wake_alarm(const WatchConfig & cfg,
+                               const AlarmOccurrence & pending_occ,
+                               AlarmKey * latch);
 
 uint16_t alarm_minutes_until(uint8_t now_hour, uint8_t now_minute,
                                uint8_t alarm_hour, uint8_t alarm_minute);
@@ -172,11 +246,15 @@ void log_push(const char * line);
 void log_push_fmt(const char * fmt, ...);
 size_t log_count();
 const char * log_newest(size_t offset_from_latest);
+bool log_copy_newest(size_t offset_from_latest, char * out, size_t out_size);
+size_t log_snapshot_oldest_first(char out[][kLogLineBytes], size_t max_lines);
 void log_clear();
 void copy_recent_logs_to_state(State * state);
 
 bool parse_watch_config_json(const char * json, size_t length, WatchConfig * config,
-                             bool allow_credentials = true);
+                             bool allow_credentials = true,
+                             char * error_out = nullptr,
+                             size_t error_out_size = 0);
 bool format_watch_config_json(const WatchConfig & config, bool mask_password,
                               char * out, size_t out_size);
 

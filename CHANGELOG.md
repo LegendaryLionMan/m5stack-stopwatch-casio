@@ -4,6 +4,15 @@ All notable changes to **Casio F-91W Smart Watch Face for M5Stack StopWatch (`ES
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Alarm Scheduling, DST & Input Guards**: Fixed hour/midnight carry and armed-state preservation in `alarm_cycle_minute_step()`, unified awake and light-sleep alarms around full-date `AlarmKey` / `AlarmOccurrence` latches, added DST-aware POSIX `TZ` sleep calculation (spring gap -> post-gap instant, fall-back -> first occurrence), checked `esp_light_sleep_start()` / wakeup-setup results with full cleanup/display restore on rejection, blocked `BtnB.wasHold()` when `wasPressed()` woke AOD or dismissed an alert, and kept `hourly_chime` independent of System speaker mute.
+- **Upgrade-Safe RTC Transition**: Added `"casio_boot"` / `rtc_utc` tracking and `reconcile_rtc_on_boot()` so upgrades from legacy local-time `M5.Rtc` firmware convert cleanly to UTC on first boot and remain timezone-consistent across subsequent boots and SNTP syncs.
+- **Provisioning Security, NVS Reliability & Web Serial**: Added WPA2-PSK SoftAP protection, per-session Setup Key (`X-Setup-Token` / `Authorization: Bearer`) and SoftAP-only (`403`) guards, one-time HTTP handler registration, `s_active_ctx` cleanup, DOM-safe rendering in `kPortalHtml` and `quick-reference.html`, UTF-8 SSID & open-network support without cross-SSID password reuse, atomic config persistence checks, active timer preservation across saves, ordered FIFO `PortalEvents` action queueing, and `id`-based Web Serial reply correlation.
+- **Core-0 Weather, Memory & Display Formatting**: Synchronized Core-0 weather payload & `LogRing` access, freed `WeatherTaskArgs` before `vTaskDelete(nullptr)`, enforced a `16 KiB` cap on decoded chunked/unknown-length HTTP bodies, fixed `WeatherBayKey` invalidation (full sun times, `time_valid`, lunar phase), sized ESP32 LVGL draw buffers from RGB565 stride (`44,928 B` for `468 × 48`), fixed `mm:ss.cs` formatting (`24:18.50`), Chrono splits >24 min, AOD battery bar scaling (`0–20`), `2..30 s` EL clamping, IMU step reset state, and cold-boot crash-strike preservation with coredumps.
+- **Docs & Tooling**: Corrected QRC lap controls, synced README/AGENTS/skill docs, fixed `tools/bench_hw.py` `esptool` discovery/error reporting and separate monotonic ping/wifi deadlines, and documented unfinished physical hardware checks in [README.md](README.md#verification--unfinished-on-device-checks).
+
 ## [v1.0.0] - 2026-11-30
 
 ### Added

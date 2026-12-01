@@ -6,6 +6,7 @@
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_random.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -32,9 +33,12 @@ struct ScannedAp {
 
 WebServer s_server(kHttpPort);
 DNSServer s_dns;
+bool s_routes_registered = false;
 bool s_http_running = false;
 bool s_ap_running = false;
 char s_ap_ssid[28] = WATCH_AP_PREFIX;
+char s_ap_pass[16] = "";
+char s_setup_token[16] = "";
 
 ScannedAp s_scan_cache[kMaxScannedAps] = {};
 size_t s_scan_count = 0;
@@ -45,6 +49,7 @@ bool s_serial_overflow = false;
 
 PortalEvents s_pending_events{};
 const PortalRuntimeContext* s_active_ctx = nullptr;
+PortalEvents* s_active_events = nullptr;
 
 const char kPortalHtml[] PROGMEM = R"HTML(<!doctype html>
 <html lang="en">
@@ -71,13 +76,24 @@ button.warn{background:#b91c1c}
 pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;overflow:auto;font-size:.78rem;max-height:220px}
 .kv{display:flex;flex-wrap:wrap;gap:10px;font-size:.86rem}
 .pill{background:#0f172a;border:1px solid #334155;border-radius:999px;padding:4px 10px}
+.auth-row{display:flex;gap:8px;align-items:center}
+.auth-row input{flex:1}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
     <h1>CASIO F-91W &bull; M5Stack StopWatch Hub</h1>
-    <div id="status" class="kv">Loading status...</div>
+    <label for="setup-key">On-Watch Setup Key (shown on System Page 3)</label>
+    <div class="auth-row">
+      <input id="setup-key" type="password" autocomplete="off" placeholder="Enter 8-character Setup Key">
+      <button onclick="unlockSession()">Unlock</button>
+    </div>
+    <div id="auth-msg" style="margin-top:8px;font-size:.85rem;color:#38bdf8">Enter the Setup Key displayed on your watch to access configuration and logs.</div>
+  </div>
+  <div class="card">
+    <h2>Live Status &amp; Quick Tests</h2>
+    <div id="status" class="kv">Locked — unlock with Setup Key above.</div>
     <div class="btns">
       <button class="sec" onclick="act('beep')">Beep</button>
       <button class="sec" onclick="act('haptic')">Haptic</button>
@@ -98,7 +114,10 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
     </div>
     <div class="row">
       <div><label>Wi-Fi SSID</label><input id="ssid" list="aplist"><datalist id="aplist"></datalist></div>
-      <div><label>Wi-Fi Password (blank keeps current)</label><input id="pass" type="password" placeholder="••••••••"></div>
+      <div><label>Wi-Fi Password (blank keeps current on same SSID)</label><input id="pass" type="password" placeholder="Leave blank to retain"></div>
+    </div>
+    <div class="checks" style="margin-top:4px">
+      <label class="chk"><input id="wifi_open" type="checkbox" onchange="toggleOpenWifi()"> Open Wi-Fi (no password)</label>
     </div>
     <div class="row">
       <div><label>AOD Timeout (s, 0=off)</label><input id="aod_s" type="number" min="0" max="600"></div>
@@ -122,32 +141,109 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
   </div>
   <div class="card">
     <h2>Recent Log Ring</h2>
-    <pre id="logs">Loading logs...</pre>
+    <pre id="logs">Locked — unlock with Setup Key above.</pre>
   </div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
+let sessionToken = '';
+
+function authHeaders(extra){
+  const h = Object.assign({}, extra || {});
+  if (sessionToken) h['X-Setup-Token'] = sessionToken;
+  return h;
+}
+
+function toggleOpenWifi(){
+  const open = $('wifi_open').checked;
+  $('pass').disabled = open;
+  if (open) $('pass').value = '';
+}
+
+function renderStatus(st){
+  const root = $('status');
+  root.textContent = '';
+  const items = [
+    ['City: ', st.city || ''],
+    ['Bat: ', (st.bat_valid ? st.bat_pct + '%' : '--') + ' (' + (st.bat_mv || 0) + 'mV' + (st.charging ? ' CHG' : '') + ')'],
+    ['Steps: ', String(st.steps ?? 0)],
+    ['Heap: ', (st.dram_kb || 0) + 'KB / PSRAM ' + (st.psram_kb || 0) + 'KB'],
+    ['CPU: ', (st.cpu_mhz || 240) + 'MHz'],
+    ['Wi-Fi: ', st.wifi ? (st.ip || 'ON') : 'off'],
+    [st.safe_mode ? 'SAFE MODE' : 'Strikes: ', st.safe_mode ? '' : String(st.boot_strikes ?? 0), !!st.safe_mode]
+  ];
+  for (const [k, v, warn] of items) {
+    const span = document.createElement('span');
+    span.className = 'pill';
+    if (warn) {
+      const b = document.createElement('b');
+      b.style.color = '#f87171';
+      b.textContent = k;
+      span.appendChild(b);
+    } else {
+      span.appendChild(document.createTextNode(k));
+      const b = document.createElement('b');
+      b.textContent = v;
+      span.appendChild(b);
+    }
+    root.appendChild(span);
+  }
+}
+
+function renderScanList(aps){
+  const list = $('aplist');
+  list.textContent = '';
+  for (const a of (aps || [])) {
+    const opt = document.createElement('option');
+    opt.value = a.ssid || '';
+    opt.textContent = (a.ssid || '') + ' (' + a.rssi + ' dBm)';
+    list.appendChild(opt);
+  }
+}
+
+async function apiJson(path, opts){
+  const o = Object.assign({ headers: authHeaders(opts && opts.headers) }, opts || {});
+  const res = await fetch(path, o);
+  let data = null;
+  try { data = await res.json(); } catch (_) { data = { ok: false, error: 'http_' + res.status }; }
+  if (res.status === 401 || res.status === 403) {
+    $('auth-msg').textContent = 'Authorization required — check Setup Key on watch System Page 3.';
+    throw new Error(data.error || 'unauthorized');
+  }
+  return { res, data };
+}
+
+async function unlockSession(){
+  sessionToken = $('setup-key').value.trim();
+  if (!sessionToken) {
+    $('auth-msg').textContent = 'Enter the Setup Key displayed on watch System Page 3.';
+    return;
+  }
+  try {
+    await loadAll();
+    $('auth-msg').textContent = 'Session unlocked.';
+  } catch (e) {
+    $('auth-msg').textContent = 'Unlock failed: ' + e.message;
+  }
+}
+
 async function loadAll(){
-  const [st,cf,lg,sc] = await Promise.all([
-    fetch('/api/status').then(r=>r.json()),
-    fetch('/api/config').then(r=>r.json()),
-    fetch('/api/logs').then(r=>r.json()),
-    fetch('/api/scan').then(r=>r.json()).catch(()=>({aps:[]}))
+  if (!sessionToken) return;
+  const [stR, cfR, lgR, scR] = await Promise.all([
+    apiJson('/api/status'),
+    apiJson('/api/config'),
+    apiJson('/api/logs'),
+    apiJson('/api/scan').catch(()=>({ data: { aps: [] } }))
   ]);
-  $('status').innerHTML = [
-    `City: <b>${st.city}</b>`,
-    `Bat: <b>${st.bat_pct}% (${st.bat_mv}mV${st.charging?' CHG':''})</b>`,
-    `Steps: <b>${st.steps}</b>`,
-    `Heap: <b>${st.dram_kb}KB / PSRAM ${st.psram_kb}KB</b>`,
-    `CPU: <b>${st.cpu_mhz}MHz</b>`,
-    `Wi-Fi: <b>${st.wifi ? st.ip : 'off'}</b>`,
-    st.safe_mode ? `<b style="color:#f87171">SAFE MODE</b>` : `Strikes: ${st.boot_strikes}`
-  ].map(x=>`<span class="pill">${x}</span>`).join('');
+  const st = stR.data, cf = cfR.data, lg = lgR.data, sc = scR.data;
+  renderStatus(st);
   $('city').value = cf.city || '';
   $('tz').value = cf.tz || '';
   $('lat').value = cf.lat ?? 999;
   $('lon').value = cf.lon ?? 999;
   $('ssid').value = cf.ssid || '';
+  $('wifi_open').checked = !!(cf.ssid && !cf.wifi_set);
+  toggleOpenWifi();
   $('aod_s').value = cf.aod_s ?? 25;
   $('sleep_s').value = cf.sleep_s ?? 90;
   $('el_s').value = cf.el_s ?? 5;
@@ -156,14 +252,20 @@ async function loadAll(){
   $('speaker').checked = !!cf.speaker;
   $('chime').checked = !!cf.chime;
   $('tilt').checked = !!cf.tilt_wake;
-  $('aplist').innerHTML = (sc.aps||[]).map(a=>`<option value="${a.ssid}">${a.ssid} (${a.rssi} dBm)</option>`).join('');
+  renderScanList(sc.aps || []);
   $('logs').textContent = (lg.logs||[]).join('\n') || '(no logs yet)';
 }
+
 async function saveCfg(){
+  if (!sessionToken) {
+    $('msg').textContent = 'Unlock session with the Setup Key first.';
+    return;
+  }
   const body = {
     city: $('city').value, tz: $('tz').value,
     lat: parseFloat($('lat').value), lon: parseFloat($('lon').value),
     ssid: $('ssid').value,
+    clear_pass: $('wifi_open').checked,
     aod_s: parseInt($('aod_s').value||'25',10),
     sleep_s: parseInt($('sleep_s').value||'90',10),
     el_s: parseInt($('el_s').value||'5',10),
@@ -171,25 +273,108 @@ async function saveCfg(){
     haptic: $('haptic').checked, speaker: $('speaker').checked,
     chime: $('chime').checked, tilt_wake: $('tilt').checked
   };
-  if ($('pass').value) body.pass = $('pass').value;
-  const r = await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
-  $('msg').textContent = r.ok ? 'Saved to NVS flash!' : ('Error: ' + (r.error||'failed'));
-  $('pass').value = '';
-  setTimeout(loadAll, 300);
+  if (!$('wifi_open').checked && $('pass').value) body.pass = $('pass').value;
+  try {
+    const { data: r } = await apiJson('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    $('msg').textContent = r.ok ? 'Saved to NVS flash!' : ('Error: ' + (r.error || 'failed'));
+    if (r.ok) {
+      $('pass').value = '';
+      setTimeout(() => { loadAll().catch(()=>{}); }, 300);
+    }
+  } catch (e) {
+    $('msg').textContent = 'Error: ' + e.message;
+  }
 }
+
 async function act(name){
-  await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
-  setTimeout(loadAll, 250);
+  if (!sessionToken) {
+    $('msg').textContent = 'Unlock session with the Setup Key first.';
+    return;
+  }
+  try {
+    const { data: r } = await apiJson('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+    $('msg').textContent = r.ok ? ('Executed: ' + name) : ('Error: ' + (r.error || 'failed'));
+    if (r.ok) setTimeout(() => { loadAll().catch(()=>{}); }, 250);
+  } catch (e) {
+    $('msg').textContent = 'Error: ' + e.message;
+  }
 }
-loadAll();
 </script>
 </body>
 </html>)HTML";
 
+void generate_random_code(char* dst, size_t len) {
+  static constexpr char kAlphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  constexpr size_t kAlphaLen = sizeof(kAlphabet) - 1U;
+  for (size_t i = 0; i < len; ++i) {
+    dst[i] = kAlphabet[esp_random() % kAlphaLen];
+  }
+  dst[len] = '\0';
+}
+
+bool constant_time_eq(const char* a, const char* b) {
+  if (a == nullptr || b == nullptr) return false;
+  const size_t la = strlen(a);
+  const size_t lb = strlen(b);
+  if (la == 0 || la != lb) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < la; ++i) {
+    diff |= static_cast<uint8_t>(a[i]) ^ static_cast<uint8_t>(b[i]);
+  }
+  return diff == 0;
+}
+
 void send_cors_headers() {
   s_server.sendHeader("Access-Control-Allow-Origin", "*");
   s_server.sendHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  s_server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  s_server.sendHeader("Access-Control-Allow-Headers",
+                      "Content-Type, X-Setup-Token, Authorization");
+}
+
+bool require_softap_client() {
+  const IPAddress ap_ip = WiFi.softAPIP();
+  if (!s_ap_running || ap_ip == IPAddress(0, 0, 0, 0) ||
+      s_server.client().localIP() != ap_ip) {
+    s_server.send(403, "application/json", "{\"ok\":false,\"error\":\"ap_only\"}");
+    s_server.client().stop();
+    return false;
+  }
+  return true;
+}
+
+bool require_session_auth() {
+  if (!require_softap_client()) return false;
+  if (s_setup_token[0] == '\0') {
+    s_server.send(401, "application/json",
+                  "{\"ok\":false,\"error\":\"unauthorized\"}");
+    return false;
+  }
+  String presented;
+  if (s_server.hasHeader("X-Setup-Token")) {
+    presented = s_server.header("X-Setup-Token");
+    presented.trim();
+  } else if (s_server.hasHeader("Authorization")) {
+    String auth = s_server.header("Authorization");
+    auth.trim();
+    if (auth.startsWith("Bearer ") || auth.startsWith("bearer ")) {
+      presented = auth.substring(7);
+      presented.trim();
+    }
+  }
+  if (!constant_time_eq(presented.c_str(), s_setup_token)) {
+    s_server.send(401, "application/json",
+                  "{\"ok\":false,\"error\":\"unauthorized\"}");
+    return false;
+  }
+  return true;
 }
 
 void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
@@ -197,9 +382,13 @@ void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
   (*doc)["ok"] = true;
   (*doc)["city"] = st.city;
   (*doc)["time_valid"] = st.time_valid;
+  (*doc)["year"] = st.year;
+  (*doc)["month"] = st.month;
+  (*doc)["day"] = st.day;
   (*doc)["hour"] = st.hour;
   (*doc)["minute"] = st.minute;
   (*doc)["second"] = st.second;
+  (*doc)["rtc_utc"] = rtc_time_is_utc();
   (*doc)["bat_valid"] = st.battery_valid;
   (*doc)["bat_pct"] = st.battery_percent;
   (*doc)["bat_mv"] = st.battery_mv;
@@ -220,6 +409,7 @@ void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
   (*doc)["coredump_msg"] = ctx.coredump_summary != nullptr ? ctx.coredump_summary : "";
   (*doc)["reset_reason"] = ctx.reset_reason != nullptr ? ctx.reset_reason : "";
   (*doc)["dram_kb"] = st.free_dram_kb;
+  (*doc)["heap_bytes"] = ESP.getFreeHeap();
   (*doc)["psram_kb"] = st.free_psram_kb;
   (*doc)["hwm"] = st.stack_hwm_words;
   (*doc)["cpu_mhz"] = st.cpu_mhz;
@@ -234,125 +424,146 @@ void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
 void build_logs_json(JsonDocument* doc) {
   (*doc)["ok"] = true;
   JsonArray arr = (*doc)["logs"].to<JsonArray>();
-  const size_t total = log_count();
-  for (size_t i = total; i > 0; --i) {
-    arr.add(log_newest(i - 1));
+  char snapshot[kLogRingCapacity][kLogLineBytes] = {};
+  const size_t n = log_snapshot_oldest_first(snapshot, kLogRingCapacity);
+  for (size_t i = 0; i < n; ++i) {
+    arr.add(snapshot[i]);
   }
 }
 
-bool apply_action_name(const char* name, PortalEvents* ev) {
-  if (name == nullptr || ev == nullptr) return false;
-  if (strcmp(name, "beep") == 0) {
-    ev->test_beep = true;
-    return true;
-  }
-  if (strcmp(name, "haptic") == 0) {
-    ev->test_haptic = true;
-    return true;
-  }
-  if (strcmp(name, "el") == 0) {
-    ev->toggle_el = true;
-    return true;
-  }
-  if (strcmp(name, "mode") == 0) {
-    ev->cycle_mode = true;
-    return true;
-  }
-  if (strcmp(name, "forecast") == 0) {
-    ev->cycle_forecast = true;
-    return true;
-  }
-  if (strcmp(name, "lap") == 0) {
-    ev->chrono_lap = true;
-    return true;
-  }
-  if (strcmp(name, "timer_toggle") == 0) {
-    ev->timer_toggle = true;
-    return true;
-  }
-  if (strcmp(name, "timer_reset") == 0) {
-    ev->timer_reset = true;
-    return true;
-  }
-  if (strcmp(name, "reset_steps") == 0) {
-    ev->reset_steps = true;
-    return true;
-  }
-  if (strcmp(name, "portal_on") == 0) {
-    ev->portal_toggle_requested = true;
-    ev->portal_enable_value = true;
-    return true;
-  }
-  if (strcmp(name, "portal_off") == 0) {
-    ev->portal_toggle_requested = true;
-    ev->portal_enable_value = false;
-    return true;
-  }
-  if (strcmp(name, "reset_config") == 0) {
-    ev->reset_config_requested = true;
-    return true;
-  }
-  if (strcmp(name, "erase_coredump") == 0) {
-    ev->erase_coredump_requested = true;
-    return true;
-  }
-  if (strcmp(name, "seg_test") == 0) {
-    ev->seg_test = true;
-    return true;
-  }
-  if (strcmp(name, "alarm_toggle") == 0) {
-    ev->alarm_toggle = true;
-    return true;
-  }
-  if (strcmp(name, "alarm_hour") == 0) {
-    ev->alarm_hour = true;
-    return true;
-  }
-  if (strcmp(name, "alarm_min") == 0) {
-    ev->alarm_min = true;
-    return true;
-  }
+bool execute_and_queue_action(const char* name, const PortalRuntimeContext& ctx,
+                              PortalEvents* ev, const char** err_out,
+                              int* http_status_out) {
+  auto fail = [&](int status, const char* err) {
+    if (http_status_out != nullptr) *http_status_out = status;
+    if (err_out != nullptr) *err_out = err;
+    return false;
+  };
+  if (name == nullptr || ev == nullptr) return fail(400, "invalid_action");
+
+  struct SimpleMap {
+    const char* name;
+    PortalAction action;
+  };
+  static constexpr SimpleMap kSimpleActions[] = {
+      {"beep", PortalAction::TestBeep},
+      {"haptic", PortalAction::TestHaptic},
+      {"el", PortalAction::ToggleEl},
+      {"mode", PortalAction::CycleMode},
+      {"forecast", PortalAction::CycleForecast},
+      {"lap", PortalAction::ChronoLap},
+      {"timer_toggle", PortalAction::TimerToggle},
+      {"timer_reset", PortalAction::TimerReset},
+      {"reset_steps", PortalAction::ResetSteps},
+      {"portal_on", PortalAction::PortalOn},
+      {"portal_off", PortalAction::PortalOff},
+      {"seg_test", PortalAction::SegTest},
 #if STOPWATCH_BENCH
-  if (strcmp(name, "reset_perf") == 0) {
-    ev->reset_perf = true;
-    return true;
-  }
-  if (strcmp(name, "chrono_start") == 0) {
-    ev->bench_chrono_start = true;
-    return true;
-  }
-  if (strcmp(name, "chrono_stop") == 0) {
-    ev->bench_chrono_stop = true;
-    return true;
-  }
-  if (strcmp(name, "bench_clock") == 0) {
-    ev->bench_mode_clock = true;
-    return true;
-  }
+      {"reset_perf", PortalAction::ResetPerf},
+      {"chrono_start", PortalAction::BenchChronoStart},
+      {"chrono_stop", PortalAction::BenchChronoStop},
+      {"bench_clock", PortalAction::BenchModeClock},
 #endif
-  return false;
+  };
+  for (const auto& m : kSimpleActions) {
+    if (strcmp(name, m.name) == 0) {
+      if (!ev->enqueue_action(m.action)) return fail(503, "queue_full");
+      return true;
+    }
+  }
+
+  if (strcmp(name, "reset_config") == 0) {
+    if (ctx.config == nullptr) return fail(503, "unavailable");
+    WatchConfig next = *ctx.config;
+    if (!reset_watch_config_defaults(&next)) {
+      return fail(500, "storage_failed");
+    }
+    if (!ev->enqueue_action(PortalAction::ResetConfig)) {
+      return fail(503, "queue_full");
+    }
+    *ctx.config = next;
+    return true;
+  }
+
+  if (strcmp(name, "erase_coredump") == 0) {
+    if (!erase_coredump()) {
+      return fail(500, "storage_failed");
+    }
+    if (!ev->enqueue_action(PortalAction::EraseCoredump)) {
+      return fail(503, "queue_full");
+    }
+    return true;
+  }
+
+  if (strcmp(name, "alarm_toggle") == 0 || strcmp(name, "alarm_hour") == 0 ||
+      strcmp(name, "alarm_min") == 0) {
+    if (ctx.config == nullptr) return fail(503, "unavailable");
+    WatchConfig next = *ctx.config;
+    PortalAction act = PortalAction::AlarmToggle;
+    if (strcmp(name, "alarm_toggle") == 0) {
+      next.alarm_enabled = !next.alarm_enabled;
+      act = PortalAction::AlarmToggle;
+    } else if (strcmp(name, "alarm_hour") == 0) {
+      alarm_cycle_hour(&next);
+      act = PortalAction::AlarmHour;
+    } else {
+      alarm_cycle_minute_step(&next, 5);
+      act = PortalAction::AlarmMin;
+    }
+    if (!save_watch_config(next)) {
+      return fail(500, "storage_failed");
+    }
+    if (!ev->enqueue_action(act)) {
+      // Revert NVS on queue overflow to keep saved state consistent with runtime.
+      save_watch_config(*ctx.config);
+      return fail(503, "queue_full");
+    }
+    *ctx.config = next;
+    return true;
+  }
+
+  return fail(400, "unknown_action");
 }
 
 bool apply_config_update(const char* json, size_t len, WatchConfig* cfg,
-                         PortalEvents* ev) {
+                         PortalEvents* ev, char* err_out, size_t err_size,
+                         int* http_status_out) {
   if (json == nullptr || len == 0 || cfg == nullptr || ev == nullptr) {
+    if (err_out != nullptr && err_size > 0) snprintf(err_out, err_size, "empty_payload");
+    if (http_status_out != nullptr) *http_status_out = 400;
     return false;
   }
   const WatchConfig prev = *cfg;
-  if (!parse_watch_config_json(json, len, cfg, true)) {
+  WatchConfig next = *cfg;
+  if (!parse_watch_config_json(json, len, &next, true, err_out, err_size)) {
+    if (http_status_out != nullptr) *http_status_out = 400;
     return false;
   }
-  save_watch_config(*cfg);
-  ev->config_changed = true;
-  if (strcmp(prev.wifi_ssid, cfg->wifi_ssid) != 0 ||
-      strcmp(prev.wifi_password, cfg->wifi_password) != 0 ||
-      strcmp(prev.timezone, cfg->timezone) != 0) {
+  if (!save_watch_config(next)) {
+    if (err_out != nullptr && err_size > 0) snprintf(err_out, err_size, "storage_failed");
+    if (http_status_out != nullptr) *http_status_out = 500;
+    return false;
+  }
+  if (!ev->enqueue_action(PortalAction::ApplyConfig)) {
+    save_watch_config(prev);
+    if (err_out != nullptr && err_size > 0) snprintf(err_out, err_size, "queue_full");
+    if (http_status_out != nullptr) *http_status_out = 503;
+    return false;
+  }
+
+  *cfg = next;
+  if (strcmp(prev.wifi_ssid, next.wifi_ssid) != 0 ||
+      strcmp(prev.wifi_password, next.wifi_password) != 0 ||
+      strcmp(prev.timezone, next.timezone) != 0) {
     ev->network_changed = true;
   }
-  if (prev.haptic_enabled != cfg->haptic_enabled ||
-      prev.speaker_enabled != cfg->speaker_enabled ||
-      prev.hourly_chime != cfg->hourly_chime ||
-      prev.tilt_wake_enabled != cfg->tilt_wake_enabled) {
+  if (next.wifi_ssid[0] == '\0') {
+    ev->ssid_cleared = true;
+  }
+  if (prev.haptic_enabled != next.haptic_enabled ||
+      prev.speaker_enabled != next.speaker_enabled ||
+      prev.hourly_chime != next.hourly_chime ||
+      prev.tilt_wake_enabled != next.tilt_wake_enabled) {
     ev->feedback_changed = true;
   }
   return true;
@@ -390,15 +601,18 @@ void run_pre_ap_scan() {
 void handle_http_routes() {
   s_server.on("/", HTTP_GET, []() {
     send_cors_headers();
+    if (!require_softap_client()) return;
     s_server.send_P(200, "text/html", kPortalHtml);
   });
 
   s_server.on("/api/status", HTTP_OPTIONS, []() {
     send_cors_headers();
+    if (!require_softap_client()) return;
     s_server.send(204);
   });
   s_server.on("/api/status", HTTP_GET, []() {
     send_cors_headers();
+    if (!require_session_auth()) return;
     if (s_active_ctx == nullptr || s_active_ctx->state == nullptr) {
       s_server.send(503, "application/json", "{\"ok\":false}");
       return;
@@ -412,10 +626,12 @@ void handle_http_routes() {
 
   s_server.on("/api/config", HTTP_OPTIONS, []() {
     send_cors_headers();
+    if (!require_softap_client()) return;
     s_server.send(204);
   });
   s_server.on("/api/config", HTTP_GET, []() {
     send_cors_headers();
+    if (!require_session_auth()) return;
     if (s_active_ctx == nullptr || s_active_ctx->config == nullptr) {
       s_server.send(503, "application/json", "{\"ok\":false}");
       return;
@@ -429,14 +645,23 @@ void handle_http_routes() {
   });
   s_server.on("/api/config", HTTP_POST, []() {
     send_cors_headers();
-    if (s_active_ctx == nullptr || s_active_ctx->config == nullptr) {
+    if (!require_session_auth()) return;
+    if (s_active_ctx == nullptr || s_active_ctx->config == nullptr ||
+        s_active_events == nullptr) {
       s_server.send(503, "application/json", "{\"ok\":false}");
       return;
     }
     const String body = s_server.arg("plain");
+    char err_msg[40] = "bad_json";
+    int status = 400;
     if (!apply_config_update(body.c_str(), body.length(), s_active_ctx->config,
-                             &s_pending_events)) {
-      s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad_json\"}");
+                             s_active_events, err_msg, sizeof(err_msg), &status)) {
+      JsonDocument resp;
+      resp["ok"] = false;
+      resp["error"] = err_msg;
+      String out;
+      serializeJson(resp, out);
+      s_server.send(status, "application/json", out);
       return;
     }
     log_push("Cfg updated via HTTP");
@@ -445,10 +670,12 @@ void handle_http_routes() {
 
   s_server.on("/api/logs", HTTP_OPTIONS, []() {
     send_cors_headers();
+    if (!require_softap_client()) return;
     s_server.send(204);
   });
   s_server.on("/api/logs", HTTP_GET, []() {
     send_cors_headers();
+    if (!require_session_auth()) return;
     JsonDocument doc;
     build_logs_json(&doc);
     String out;
@@ -458,10 +685,12 @@ void handle_http_routes() {
 
   s_server.on("/api/scan", HTTP_OPTIONS, []() {
     send_cors_headers();
+    if (!require_softap_client()) return;
     s_server.send(204);
   });
   s_server.on("/api/scan", HTTP_GET, []() {
     send_cors_headers();
+    if (!require_session_auth()) return;
     JsonDocument doc;
     doc["ok"] = true;
     JsonArray arr = doc["aps"].to<JsonArray>();
@@ -477,30 +706,55 @@ void handle_http_routes() {
 
   s_server.on("/api/action", HTTP_OPTIONS, []() {
     send_cors_headers();
+    if (!require_softap_client()) return;
     s_server.send(204);
   });
   s_server.on("/api/action", HTTP_POST, []() {
     send_cors_headers();
+    if (!require_session_auth()) return;
+    if (s_active_ctx == nullptr || s_active_events == nullptr) {
+      s_server.send(503, "application/json", "{\"ok\":false}");
+      return;
+    }
     JsonDocument doc;
     const String body = s_server.arg("plain");
     if (deserializeJson(doc, body) || !doc["name"].is<const char*>()) {
-      s_server.send(400, "application/json", "{\"ok\":false}");
+      s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_action\"}");
       return;
     }
-    const bool ok = apply_action_name(doc["name"].as<const char*>(), &s_pending_events);
-    s_server.send(ok ? 200 : 400, "application/json",
-                  ok ? "{\"ok\":true}" : "{\"ok\":false}");
+    const char* err_msg = "invalid_action";
+    int status = 400;
+    const bool ok = execute_and_queue_action(
+        doc["name"].as<const char*>(), *s_active_ctx, s_active_events,
+        &err_msg, &status);
+    if (ok) {
+      s_server.send(200, "application/json", "{\"ok\":true}");
+    } else {
+      JsonDocument resp;
+      resp["ok"] = false;
+      resp["error"] = err_msg;
+      String out;
+      serializeJson(resp, out);
+      s_server.send(status, "application/json", out);
+    }
   });
 
   s_server.onNotFound([]() {
     send_cors_headers();
-    if (s_ap_running) {
+    if (!require_softap_client()) return;
+    if (s_server.uri().startsWith("/api/")) {
+      s_server.send(404, "application/json", "{\"ok\":false,\"error\":\"not_found\"}");
+    } else {
       s_server.sendHeader("Location", "http://192.168.4.1/", true);
       s_server.send(302, "text/plain", "");
-    } else {
-      s_server.send(404, "application/json", "{\"ok\":false,\"error\":\"not_found\"}");
     }
   });
+}
+
+void send_serial_json(JsonDocument& resp) {
+  Serial.print("@JSON:");
+  serializeJson(resp, Serial);
+  Serial.println();
 }
 
 void process_serial_line(const char* line, size_t len,
@@ -511,15 +765,29 @@ void process_serial_line(const char* line, size_t len,
     Serial.println("@JSON:{\"ok\":false,\"error\":\"invalid_json\"}");
     return;
   }
+
+  const JsonVariantConst req_id = doc["id"];
+  const auto attach_id = [&](JsonDocument& resp) {
+    if (!req_id.isNull()) {
+      resp["id"] = req_id;
+    }
+  };
+
   const char* cmd = doc["cmd"] | "";
   if (strcmp(cmd, "ping") == 0) {
-    Serial.println("@JSON:{\"ok\":true,\"cmd\":\"ping\",\"board\":\"M5StopWatch\"}");
+    JsonDocument resp;
+    attach_id(resp);
+    resp["ok"] = true;
+    resp["cmd"] = "ping";
+    resp["board"] = "M5StopWatch";
+    send_serial_json(resp);
     return;
   }
 #if STOPWATCH_BENCH
   if (strcmp(cmd, "get_perf") == 0) {
     const auto pf = watch::bench::snapshot();
     JsonDocument resp;
+    attach_id(resp);
     resp["ok"] = true;
     resp["cmd"] = "get_perf";
     resp["window_ms"] = pf.window_ms;
@@ -547,29 +815,31 @@ void process_serial_line(const char* line, size_t len,
       resp["hwm"] = ctx.state->stack_hwm_words;
       resp["cpu_mhz"] = ctx.state->cpu_mhz;
     }
-    Serial.print("@JSON:");
-    serializeJson(resp, Serial);
-    Serial.println();
+    send_serial_json(resp);
     return;
   }
 #endif
   if (strcmp(cmd, "get_status") == 0 && ctx.state != nullptr) {
     JsonDocument resp;
+    attach_id(resp);
     resp["cmd"] = "get_status";
     build_status_json(ctx, &resp);
-    Serial.print("@JSON:");
-    serializeJson(resp, Serial);
-    Serial.println();
+    send_serial_json(resp);
     return;
   }
   if (strcmp(cmd, "get_config") == 0 && ctx.config != nullptr) {
+    JsonDocument resp;
+    attach_id(resp);
+    resp["cmd"] = "get_config";
     char cfg_buf[512];
     if (format_watch_config_json(*ctx.config, true, cfg_buf, sizeof(cfg_buf))) {
-      Serial.printf("@JSON:{\"ok\":true,\"cmd\":\"get_config\",\"config\":%s}\n",
-                    cfg_buf);
+      resp["ok"] = true;
+      resp["config"] = serialized(cfg_buf);
     } else {
-      Serial.println("@JSON:{\"ok\":false,\"cmd\":\"get_config\"}");
+      resp["ok"] = false;
+      resp["error"] = "format_failed";
     }
+    send_serial_json(resp);
     return;
   }
   if (strcmp(cmd, "set_config") == 0 && ctx.config != nullptr) {
@@ -579,56 +849,95 @@ void process_serial_line(const char* line, size_t len,
     } else {
       cfg_json = String(line, len);
     }
+    char err_msg[40] = "invalid_config";
     const bool ok = apply_config_update(cfg_json.c_str(), cfg_json.length(),
-                                        ctx.config, ev);
+                                        ctx.config, ev, err_msg, sizeof(err_msg),
+                                        nullptr);
     if (ok) log_push("Cfg saved via USB");
-    Serial.printf("@JSON:{\"ok\":%s,\"cmd\":\"set_config\"}\n",
-                  ok ? "true" : "false");
+    JsonDocument resp;
+    attach_id(resp);
+    resp["ok"] = ok;
+    resp["cmd"] = "set_config";
+    if (!ok) resp["error"] = err_msg;
+    send_serial_json(resp);
     return;
   }
   if (strcmp(cmd, "get_logs") == 0) {
     JsonDocument resp;
+    attach_id(resp);
     resp["cmd"] = "get_logs";
     build_logs_json(&resp);
-    Serial.print("@JSON:");
-    serializeJson(resp, Serial);
-    Serial.println();
+    send_serial_json(resp);
     return;
   }
   if (strcmp(cmd, "action") == 0) {
     const char* name = doc["name"] | "";
-    const bool ok = apply_action_name(name, ev);
-    Serial.printf("@JSON:{\"ok\":%s,\"cmd\":\"action\",\"name\":\"%s\"}\n",
-                  ok ? "true" : "false", name);
+    const char* err_msg = "invalid_action";
+    const bool ok =
+        execute_and_queue_action(name, ctx, ev, &err_msg, nullptr);
+    JsonDocument resp;
+    attach_id(resp);
+    resp["ok"] = ok;
+    resp["cmd"] = "action";
+    resp["name"] = name;
+    if (!ok) resp["error"] = err_msg;
+    send_serial_json(resp);
     return;
   }
-  Serial.printf("@JSON:{\"ok\":false,\"error\":\"unknown_cmd\",\"cmd\":\"%s\"}\n",
-                cmd);
+  JsonDocument resp;
+  attach_id(resp);
+  resp["ok"] = false;
+  resp["error"] = "unknown_cmd";
+  resp["cmd"] = cmd;
+  send_serial_json(resp);
 }
 
 }  // namespace
 
 bool start_portal(bool start_softap) {
-  uint8_t mac[6] = {};
-  WiFi.macAddress(mac);
-  snprintf(s_ap_ssid, sizeof(s_ap_ssid), "%s-%02X%02X", WATCH_AP_PREFIX, mac[4], mac[5]);
-
-  if (start_softap && !s_ap_running) {
-    run_pre_ap_scan();
-    const bool has_sta = WiFi.SSID().length() > 0;
-    WiFi.mode(has_sta ? WIFI_AP_STA : WIFI_AP);
-    if (WiFi.softAP(s_ap_ssid)) {
-      s_dns.start(kDnsPort, "*", WiFi.softAPIP());
-      s_ap_running = true;
-      log_push_fmt("AP up: %s", s_ap_ssid);
-    }
+  // Never expose setup HTTP server solely on the station interface.
+  if (!start_softap) {
+    return false;
   }
 
-  if (!s_http_running) {
+  uint8_t mac[6] = {};
+  WiFi.macAddress(mac);
+  snprintf(s_ap_ssid, sizeof(s_ap_ssid), "%s-%02X%02X",
+           WATCH_AP_PREFIX, mac[4], mac[5]);
+
+  if (!s_ap_running) {
+    const wifi_mode_t prev_mode = WiFi.getMode();
+    const bool keep_sta = (prev_mode & WIFI_MODE_STA) != 0;
+    run_pre_ap_scan();
+    generate_random_code(s_ap_pass, 8);
+    generate_random_code(s_setup_token, 8);
+
+    WiFi.mode(keep_sta ? WIFI_AP_STA : WIFI_AP);
+    WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
+                      IPAddress(255, 255, 255, 0));
+    if (!WiFi.softAP(s_ap_ssid, s_ap_pass)) {
+      memset(s_ap_pass, 0, sizeof(s_ap_pass));
+      memset(s_setup_token, 0, sizeof(s_setup_token));
+      WiFi.enableAP(false);
+      if (!keep_sta) WiFi.mode(WIFI_OFF);
+      log_push("AP start failed");
+      return false;
+    }
+    s_dns.start(kDnsPort, "*", WiFi.softAPIP());
+    s_ap_running = true;
+    log_push_fmt("AP up: %s", s_ap_ssid);
+  }
+
+  if (!s_routes_registered) {
     handle_http_routes();
+    static const char* kCollectHeaders[] = {"X-Setup-Token"};
+    s_server.collectHeaders(kCollectHeaders, 1);
+    s_routes_registered = true;
+  }
+  if (!s_http_running) {
     s_server.begin();
     s_http_running = true;
-    log_push(s_ap_running ? "Portal: 192.168.4.1" : "HTTP API port 80 up");
+    log_push("Portal: 192.168.4.1");
   }
   return s_http_running;
 }
@@ -641,9 +950,11 @@ void stop_portal() {
   if (s_ap_running) {
     s_dns.stop();
     WiFi.softAPdisconnect(true);
+    WiFi.enableAP(false);
     s_ap_running = false;
-    WiFi.mode(WIFI_STA);
   }
+  memset(s_ap_pass, 0, sizeof(s_ap_pass));
+  memset(s_setup_token, 0, sizeof(s_setup_token));
   log_push("Portal stopped");
 }
 
@@ -659,28 +970,37 @@ const char* portal_ssid() {
   return s_ap_ssid;
 }
 
+const char* portal_password() {
+  return s_ap_pass;
+}
+
+const char* portal_setup_key() {
+  return s_setup_token;
+}
+
 void portal_address(char* out, size_t out_size) {
   if (out == nullptr || out_size == 0) return;
   if (s_ap_running) {
     snprintf(out, out_size, "%s", WiFi.softAPIP().toString().c_str());
-  } else if (WiFi.status() == WL_CONNECTED) {
-    snprintf(out, out_size, "%s", WiFi.localIP().toString().c_str());
   } else {
     snprintf(out, out_size, "%s", "offline");
   }
 }
 
 PortalEvents poll_portal_and_serial(const PortalRuntimeContext& ctx) {
-  s_active_ctx = &ctx;
   PortalEvents ev = s_pending_events;
   s_pending_events = PortalEvents{};
 
+  s_active_ctx = &ctx;
+  s_active_events = &ev;
   if (s_ap_running) {
     s_dns.processNextRequest();
   }
   if (s_http_running) {
     s_server.handleClient();
   }
+  s_active_ctx = nullptr;
+  s_active_events = nullptr;
 
   while (Serial.available() > 0) {
     const int ch = Serial.read();

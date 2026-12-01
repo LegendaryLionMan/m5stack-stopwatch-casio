@@ -1,5 +1,7 @@
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -7,7 +9,42 @@ from pathlib import Path
 
 import serial
 
-ESDTOOL = r"C:\Users\lion_\.platformio\packages\tool-esptoolpy\esptool.py"
+
+def resolve_esptool() -> list[str]:
+    candidates: list[Path] = []
+    env_core = os.environ.get("PLATFORMIO_CORE_DIR", "").strip()
+    if env_core:
+        candidates.append(Path(env_core) / "packages" / "tool-esptoolpy" / "esptool.py")
+    pio_bin = shutil.which("pio") or shutil.which("platformio")
+    if pio_bin:
+        try:
+            proc = subprocess.run(
+                [pio_bin, "system", "info", "--json-output"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                info = json.loads(proc.stdout)
+                core_dir = info.get("core_dir", {}).get("value", "")
+                if core_dir:
+                    candidates.append(
+                        Path(core_dir) / "packages" / "tool-esptoolpy" / "esptool.py"
+                    )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    candidates.append(Path.home() / ".platformio" / "packages" / "tool-esptoolpy" / "esptool.py")
+    for path in candidates:
+        if path.is_file():
+            return [sys.executable, str(path)]
+    for name in ("esptool.py", "esptool"):
+        found = shutil.which(name)
+        if found:
+            return [sys.executable, found] if found.endswith(".py") else [found]
+    raise FileNotFoundError(
+        "Could not locate esptool via PlatformIO toolchain (tool-esptoolpy) or PATH."
+    )
 
 
 def open_port(port: str, do_reset: bool) -> serial.Serial:
@@ -18,9 +55,9 @@ def open_port(port: str, do_reset: bool) -> serial.Serial:
         time.sleep(0.12)
         ser.rts = False
         ser.dtr = True
-        t0 = time.time()
+        t0 = time.monotonic()
         saw_download = False
-        while time.time() - t0 < 2.0:
+        while time.monotonic() - t0 < 2.0:
             raw = ser.readline()
             if not raw:
                 continue
@@ -32,12 +69,27 @@ def open_port(port: str, do_reset: bool) -> serial.Serial:
                 break
         if saw_download:
             ser.close()
-            subprocess.run(
-                [sys.executable, ESDTOOL, "--port", port, "--before", "no_reset", "--after", "watchdog_reset", "read_mac"],
+            esptool_cmd = resolve_esptool()
+            proc = subprocess.run(
+                [
+                    *esptool_cmd,
+                    "--port",
+                    port,
+                    "--before",
+                    "no_reset",
+                    "--after",
+                    "watchdog_reset",
+                    "read_mac",
+                ],
+                capture_output=True,
+                text=True,
                 check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
             )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip()
+                raise RuntimeError(
+                    f"esptool watchdog_reset failed (exit {proc.returncode}): {detail}"
+                )
             time.sleep(0.6)
             ser = serial.Serial(port, 115200, timeout=0.25)
             ser.dtr = True
@@ -49,8 +101,8 @@ def open_port(port: str, do_reset: bool) -> serial.Serial:
 
 
 def drain(ser: serial.Serial, seconds: float = 0.15) -> None:
-    end = time.time() + seconds
-    while time.time() < end:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
         ser.readline()
 
 
@@ -60,8 +112,8 @@ def send_cmd(ser: serial.Serial, payload: dict, timeout: float = 2.0, retries: i
     for attempt in range(retries):
         ser.write(line.encode("utf-8"))
         ser.flush()
-        end = time.time() + timeout
-        while time.time() < end:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
             raw = ser.readline()
             if not raw:
                 continue
@@ -86,9 +138,13 @@ def send_cmd(ser: serial.Serial, payload: dict, timeout: float = 2.0, retries: i
     raise TimeoutError(f"Timed out waiting for @JSON reply to {payload}; serial={seen}")
 
 
-def wait_until_ready_and_wifi_idle(ser: serial.Serial) -> None:
-    end = time.time() + 18.0
-    while time.time() < end:
+def wait_until_ready_and_wifi_idle(
+    ser: serial.Serial,
+    ping_timeout_s: float = 18.0,
+    wifi_idle_timeout_s: float = 22.0,
+) -> None:
+    ping_deadline = time.monotonic() + ping_timeout_s
+    while time.monotonic() < ping_deadline:
         try:
             res = send_cmd(ser, {"cmd": "ping"}, timeout=1.0)
             if res.get("ok"):
@@ -96,23 +152,32 @@ def wait_until_ready_and_wifi_idle(ser: serial.Serial) -> None:
         except TimeoutError:
             time.sleep(0.2)
     else:
-        raise RuntimeError("Watch did not answer @JSON ping")
+        raise TimeoutError(
+            f"Watch did not answer @JSON ping within {ping_timeout_s:.1f}s"
+        )
 
-    # Wait for initial boot Wi-Fi/NTP/weather burst to finish sleeping (~5-10 s)
+    # Wait for initial boot Wi-Fi/NTP/weather burst to finish sleeping (~5-14 s)
     # so steady-state benchmarks aren't overlapped by Wi-Fi association.
     cfg = send_cmd(ser, {"cmd": "get_config"}, timeout=1.5).get("config", {})
-    if not cfg.get("wifi_set", False):
+    if not cfg.get("ssid", ""):
         time.sleep(0.2)
         return
-    while time.time() < end:
-        logs = send_cmd(ser, {"cmd": "get_logs"}, timeout=1.5).get("logs", [])
-        joined = " | ".join(logs)
+    wifi_deadline = time.monotonic() + wifi_idle_timeout_s
+    last_st = {}
+    last_logs = []
+    while time.monotonic() < wifi_deadline:
+        last_logs = send_cmd(ser, {"cmd": "get_logs"}, timeout=1.5).get("logs", [])
+        joined = " | ".join(last_logs)
         if any(tag in joined for tag in ("WiFi sleep", "WiFi timeout", "SAFE MODE")):
-            st = send_cmd(ser, {"cmd": "get_status"}, timeout=1.5)
-            if not st.get("wifi", False):
+            last_st = send_cmd(ser, {"cmd": "get_status"}, timeout=1.5)
+            if not last_st.get("wifi", False):
                 time.sleep(0.2)
                 return
         time.sleep(0.4)
+    raise TimeoutError(
+        f"Timed out waiting for Wi-Fi radio idle within {wifi_idle_timeout_s:.1f}s "
+        f"(status={last_st}, logs={last_logs})"
+    )
 
 
 def run_workload_idle_clock(ser: serial.Serial) -> dict:

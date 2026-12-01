@@ -22,6 +22,8 @@ constexpr uint8_t kSafeModeStrikeThreshold = 3;
 
 bool s_boot_marked_healthy = false;
 uint8_t s_strikes = 0;
+bool s_rtc_utc_loaded = false;
+bool s_rtc_utc = false;
 
 bool is_crash_reset(esp_reset_reason_t reason) {
   return reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT ||
@@ -45,30 +47,24 @@ void copy_trimmed(char* dst, size_t cap, const String& src) {
   snprintf(dst, cap, "%s", src.c_str());
 }
 
+bool write_nvs_str(Preferences& prefs, const char* key, const char* val) {
+  if (key == nullptr || val == nullptr) return false;
+  const size_t expected = strlen(val);
+  const size_t written = prefs.putString(key, val);
+  if (expected > 0U) {
+    return written == expected;
+  }
+  return prefs.isKey(key) && prefs.getString(key, "\x01").length() == 0U;
+}
+
 }  // namespace
 
 BootHealth begin_storage(esp_reset_reason_t reason) {
   BootHealth health{};
   s_boot_marked_healthy = false;
 
-  Preferences prefs;
-  if (prefs.begin(kBootNs, false)) {
-    s_strikes = prefs.getUChar("strikes", 0);
-    if (is_crash_reset(reason)) {
-      if (s_strikes < 250) ++s_strikes;
-      prefs.putUChar("strikes", s_strikes);
-    } else if (reason == ESP_RST_POWERON || reason == ESP_RST_EXT) {
-      // Cold power-on resets clear transient strikes unless an ELF core dump remains.
-      s_strikes = 0;
-      prefs.putUChar("strikes", 0);
-    }
-    prefs.end();
-  }
-
-  health.boot_strikes = s_strikes;
-  health.safe_mode = (s_strikes >= kSafeModeStrikeThreshold);
-
-  if (esp_core_dump_image_check() == ESP_OK) {
+  const bool has_coredump = (esp_core_dump_image_check() == ESP_OK);
+  if (has_coredump) {
     health.coredump_present = true;
     esp_core_dump_summary_t summary{};
     if (esp_core_dump_get_summary(&summary) == ESP_OK) {
@@ -81,6 +77,26 @@ BootHealth begin_storage(esp_reset_reason_t reason) {
                "%s", "coredump stored in flash");
     }
   }
+
+  Preferences prefs;
+  if (prefs.begin(kBootNs, false)) {
+    s_strikes = prefs.getUChar("strikes", 0);
+    s_rtc_utc = prefs.getBool("rtc_utc", false);
+    s_rtc_utc_loaded = true;
+    if (is_crash_reset(reason)) {
+      if (s_strikes < 250) ++s_strikes;
+      prefs.putUChar("strikes", s_strikes);
+    } else if ((reason == ESP_RST_POWERON || reason == ESP_RST_EXT) &&
+               !has_coredump) {
+      // Cold power-on resets clear transient strikes unless an ELF core dump remains.
+      s_strikes = 0;
+      prefs.putUChar("strikes", 0);
+    }
+    prefs.end();
+  }
+
+  health.boot_strikes = s_strikes;
+  health.safe_mode = (s_strikes >= kSafeModeStrikeThreshold);
   return health;
 }
 
@@ -129,17 +145,19 @@ bool load_watch_config(WatchConfig* out) {
   if (prefs.isKey("lat")) out->latitude = prefs.getDouble("lat", out->latitude);
   if (prefs.isKey("lon")) out->longitude = prefs.getDouble("lon", out->longitude);
   if (prefs.isKey("tz")) copy_trimmed(out->timezone, sizeof(out->timezone), prefs.getString("tz"));
+  char default_ssid[sizeof(out->wifi_ssid)] = {};
+  snprintf(default_ssid, sizeof(default_ssid), "%s", out->wifi_ssid);
   if (prefs.isKey("ssid")) {
     copy_trimmed(out->wifi_ssid, sizeof(out->wifi_ssid), prefs.getString("ssid"));
-    if (out->wifi_ssid[0] == '\0') {
+    if (strcmp(default_ssid, out->wifi_ssid) != 0) {
       out->wifi_password[0] = '\0';
     }
   }
-  if (prefs.isKey("pass") && out->wifi_ssid[0] != '\0') {
-    const String nvs_pass = prefs.getString("pass");
-    if (nvs_pass.length() > 0) {
-      copy_trimmed(out->wifi_password, sizeof(out->wifi_password), nvs_pass);
-    }
+  if (out->wifi_ssid[0] == '\0') {
+    out->wifi_password[0] = '\0';
+  } else if (prefs.isKey("pass")) {
+    copy_trimmed(out->wifi_password, sizeof(out->wifi_password),
+                 prefs.getString("pass"));
   }
   out->haptic_enabled = prefs.getBool("haptic", out->haptic_enabled);
   out->speaker_enabled = prefs.getBool("spk", out->speaker_enabled);
@@ -151,10 +169,8 @@ bool load_watch_config(WatchConfig* out) {
   if (out->timer_preset_idx >= kTimerPresetCount) {
     out->timer_preset_idx = 3;
   }
-  out->el_backlight_s = prefs.getUChar("el_s", out->el_backlight_s);
-  if (out->el_backlight_s < 1 || out->el_backlight_s > 30) {
-    out->el_backlight_s = 5;
-  }
+  out->el_backlight_s =
+      clamp_el_backlight_s(prefs.getUChar("el_s", out->el_backlight_s));
   out->alarm_enabled = prefs.getBool("alarm_en", out->alarm_enabled);
   out->alarm_hour = prefs.getUChar("alarm_h", out->alarm_hour);
   if (out->alarm_hour >= 24U) out->alarm_hour = 7U;
@@ -169,40 +185,72 @@ bool load_watch_config(WatchConfig* out) {
 bool save_watch_config(const WatchConfig& cfg) {
   Preferences prefs;
   if (!prefs.begin(kCfgNs, false)) return false;
-  prefs.putBool("init", true);
-  prefs.putString("city", cfg.city);
-  prefs.putDouble("lat", cfg.latitude);
-  prefs.putDouble("lon", cfg.longitude);
-  prefs.putString("tz", cfg.timezone);
-  prefs.putString("ssid", cfg.wifi_ssid);
-  prefs.putString("pass", cfg.wifi_password);
-  prefs.putBool("haptic", cfg.haptic_enabled);
-  prefs.putBool("spk", cfg.speaker_enabled);
-  prefs.putBool("chime", cfg.hourly_chime);
-  prefs.putBool("tilt", cfg.tilt_wake_enabled);
-  prefs.putUShort("aod_s", cfg.aod_timeout_s);
-  prefs.putUShort("sleep_s", cfg.sleep_timeout_s);
-  prefs.putUChar("preset", cfg.timer_preset_idx < kTimerPresetCount
-                               ? cfg.timer_preset_idx
-                               : 3);
-  prefs.putUChar("el_s", cfg.el_backlight_s);
-  prefs.putBool("alarm_en", cfg.alarm_enabled);
-  prefs.putUChar("alarm_h", cfg.alarm_hour < 24U ? cfg.alarm_hour : 7U);
-  prefs.putUChar("alarm_m", cfg.alarm_minute < 60U ? cfg.alarm_minute : 30U);
-  prefs.putBool("quiet_h", cfg.quiet_hours);
-  prefs.putBool("retro", cfg.retro_melody);
+
+  const uint8_t preset =
+      cfg.timer_preset_idx < kTimerPresetCount ? cfg.timer_preset_idx : 3U;
+  const uint8_t el_s = clamp_el_backlight_s(cfg.el_backlight_s);
+  const uint8_t alarm_h = cfg.alarm_hour < 24U ? cfg.alarm_hour : 7U;
+  const uint8_t alarm_m = cfg.alarm_minute < 60U ? cfg.alarm_minute : 30U;
+  const char* pass_to_store =
+      (cfg.wifi_ssid[0] != '\0') ? cfg.wifi_password : "";
+
+  const bool ok =
+      write_nvs_str(prefs, "city", cfg.city) &&
+      prefs.putDouble("lat", cfg.latitude) == sizeof(double) &&
+      prefs.putDouble("lon", cfg.longitude) == sizeof(double) &&
+      write_nvs_str(prefs, "tz", cfg.timezone) &&
+      write_nvs_str(prefs, "ssid", cfg.wifi_ssid) &&
+      write_nvs_str(prefs, "pass", pass_to_store) &&
+      prefs.putBool("haptic", cfg.haptic_enabled) == 1U &&
+      prefs.putBool("spk", cfg.speaker_enabled) == 1U &&
+      prefs.putBool("chime", cfg.hourly_chime) == 1U &&
+      prefs.putBool("tilt", cfg.tilt_wake_enabled) == 1U &&
+      prefs.putUShort("aod_s", cfg.aod_timeout_s) == sizeof(uint16_t) &&
+      prefs.putUShort("sleep_s", cfg.sleep_timeout_s) == sizeof(uint16_t) &&
+      prefs.putUChar("preset", preset) == 1U &&
+      prefs.putUChar("el_s", el_s) == 1U &&
+      prefs.putBool("alarm_en", cfg.alarm_enabled) == 1U &&
+      prefs.putUChar("alarm_h", alarm_h) == 1U &&
+      prefs.putUChar("alarm_m", alarm_m) == 1U &&
+      prefs.putBool("quiet_h", cfg.quiet_hours) == 1U &&
+      prefs.putBool("retro", cfg.retro_melody) == 1U &&
+      prefs.putBool("init", true) == 1U;
   prefs.end();
-  return true;
+  return ok;
 }
 
 bool reset_watch_config_defaults(WatchConfig* out) {
   Preferences prefs;
-  if (prefs.begin(kCfgNs, false)) {
-    prefs.clear();
-    prefs.end();
-  }
+  if (!prefs.begin(kCfgNs, false)) return false;
+  const bool cleared = prefs.clear();
+  prefs.end();
+  if (!cleared) return false;
   populate_compile_defaults(out);
   return true;
+}
+
+bool rtc_time_is_utc() {
+  if (!s_rtc_utc_loaded) {
+    Preferences prefs;
+    if (prefs.begin(kBootNs, false)) {
+      s_rtc_utc = prefs.getBool("rtc_utc", false);
+      s_rtc_utc_loaded = true;
+      prefs.end();
+    }
+  }
+  return s_rtc_utc;
+}
+
+bool set_rtc_time_is_utc(bool is_utc) {
+  Preferences prefs;
+  if (!prefs.begin(kBootNs, false)) return false;
+  const bool ok = (prefs.putBool("rtc_utc", is_utc) == 1U);
+  prefs.end();
+  if (ok) {
+    s_rtc_utc = is_utc;
+    s_rtc_utc_loaded = true;
+  }
+  return ok;
 }
 
 }  // namespace hw

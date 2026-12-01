@@ -18,8 +18,8 @@ constexpr int kBufferLines = 48;
 constexpr uint8_t kExpanderProbeAttempts = 20;
 constexpr uint32_t kExpanderProbeDelayMs = 50;
 
-lv_color_t * s_buffer_a = nullptr;
-lv_color_t * s_buffer_b = nullptr;
+uint8_t * s_buffer_a = nullptr;
+uint8_t * s_buffer_b = nullptr;
 bool s_flush_logged = false;
 
 void flush(lv_display_t * display, const lv_area_t * area, uint8_t * pixels) {
@@ -56,13 +56,13 @@ void read_touch(lv_indev_t * indev, lv_indev_data_t * data) {
     }
 }
 
-lv_color_t * allocate_buffer(size_t bytes) {
+uint8_t * allocate_buffer(size_t bytes) {
     void * buffer = heap_caps_malloc(
         bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buffer == nullptr) {
         buffer = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
     }
-    return static_cast<lv_color_t *>(buffer);
+    return static_cast<uint8_t *>(buffer);
 }
 
 bool enable_panel_power(m5::M5IOE1_Class & expander) {
@@ -131,8 +131,21 @@ bool begin_display() {
     }
 
     lv_init();
+    lv_display_t * display = lv_display_create(panel_width, panel_height);
+    if (display == nullptr) {
+        Serial.println("Could not create the LVGL display.");
+        return false;
+    }
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    const lv_color_format_t cf = lv_display_get_color_format(display);
+    const uint32_t stride =
+        lv_draw_buf_width_to_stride(static_cast<uint32_t>(panel_width), cf);
+    if (stride == 0U) {
+        Serial.println("Could not compute LVGL draw buffer stride.");
+        return false;
+    }
     const size_t bytes =
-        sizeof(lv_color_t) * static_cast<size_t>(panel_width) * kBufferLines;
+        static_cast<size_t>(stride) * static_cast<size_t>(kBufferLines);
     s_buffer_a = allocate_buffer(bytes);
     s_buffer_b = allocate_buffer(bytes);
     if (s_buffer_a == nullptr || s_buffer_b == nullptr) {
@@ -140,14 +153,9 @@ bool begin_display() {
         return false;
     }
 
-    lv_display_t * display = lv_display_create(panel_width, panel_height);
-    if (display == nullptr) {
-        Serial.println("Could not create the LVGL display.");
-        return false;
-    }
-    lv_display_set_buffers(display, s_buffer_a, s_buffer_b,
-                           static_cast<uint32_t>(bytes),
-                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_buffers_with_stride(display, s_buffer_a, s_buffer_b,
+                                       static_cast<uint32_t>(bytes), stride,
+                                       LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
 
     lv_indev_t * touch = lv_indev_create();

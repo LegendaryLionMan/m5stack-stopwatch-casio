@@ -7,16 +7,17 @@ This repository (`m5stack-stopwatch-casio`) is a production-ready hardware + des
 1. **PSRAM & Display Power Sequencing ([`src/hw/device_display.cpp`](src/hw/device_display.cpp))**:
    - Keep `board_build.arduino.memory_type = qio_opi` and `board_build.partitions = default_16MB.csv` in [`platformio.ini`](platformio.ini).
    - Initialize `m5::In_I2C.begin(I2C_NUM_0, 47, 48)` and probe `M5IOE1` (`0x4F` / `0x6F`) to drive `gpio4`, `gpio5`, and `gpio8` HIGH **before** calling `M5.begin()`. Without those expander pins HIGH, the `CO5300` AMOLED stays black even while LVGL flushes cleanly.
-   - Panel resolution is `468 × 468` (both ESP32 and native SDL). Pass `M5.Display.width()` / `M5.Display.height()` into `lv_display_create()`.
+   - Panel resolution is `468 × 468` (both ESP32 and native SDL). Pass `M5.Display.width()` / `M5.Display.height()` into `lv_display_create()`, set `LV_COLOR_FORMAT_RGB565`, and size draw buffers from `lv_draw_buf_width_to_stride(panel_width, cf) * kBufferLines` (`44,928` bytes per buffer at `468 × 48` RGB565).
    - Allocate LVGL buffers (`kBufferLines = 48`) and static canvases in OPI PSRAM first (`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`).
 2. **USB-Safe Battery Light Sleep ([`src/hw/device_power.cpp`](src/hw/device_power.cpp))**:
    - **NEVER** call `esp_light_sleep_start()` while USB VBUS is present (`vbus_mv >= 4000`), or ESP32-S3's internal USB-Serial/JTAG drops host serial ports. Use dim black `#000000` AOD (`setCpuFrequencyMhz(80)`) while USB-powered or during the initial idle stage.
-   - On battery, sleep panel (`M5.Display.sleep()`), arm digital light-sleep GPIO wakeup (`gpio_wakeup_enable(GPIO_NUM_1/2, GPIO_INTR_LOW_LEVEL)` + `esp_sleep_enable_gpio_wakeup()`, avoiding `EXT1` RTC mux holdover), and optionally arm an RTC alarm wake timer.
+   - On battery, check wake-source setup (`gpio_wakeup_enable(GPIO_NUM_1/2, GPIO_INTR_LOW_LEVEL)`, `esp_sleep_enable_gpio_wakeup()`, and optional `esp_sleep_enable_timer_wakeup()`), sleep panel (`M5.Display.sleep()`), check `esp_light_sleep_start()`, always clean up wake sources and restore the display (`WakeCause::Rejected` if setup/sleep fails so alarms stay active awake; `WakeCause::Button` only for `ESP_SLEEP_WAKEUP_GPIO`).
 3. **SoftAP Captive Portal Safety ([`src/hw/device_portal.cpp`](src/hw/device_portal.cpp))**:
    - **NEVER** call `WiFi.scanNetworks()` while SoftAP is running. Scan once before calling `WiFi.softAP()` and serve cached SSIDs on `/api/scan`.
+   - Protect SoftAP with a fresh per-session WPA2 passphrase and protect `/api/*` with a per-session Setup Key (`X-Setup-Token` / `Authorization: Bearer`), rejecting station-interface requests (`403`) and registering HTTP handlers once.
 4. **Secrets & NVS Safety**:
    - `include/watch_config.h` is gitignored. Never commit Wi-Fi passwords or personal coordinates.
-   - Password fields exported via JSON must always be masked (`wifi_set: true/false`).
+   - Password fields exported via JSON must always be masked (`wifi_set: true/false`), and SSID changes must never reuse a previous network's password implicitly.
 
 ## 2. Performance, Rendering & Radio Standards
 
@@ -37,8 +38,8 @@ Follow these verified ESP32-S3 optimizations in every new app so animations, cen
      - Route secondary shortcuts (`LAP`, Timer Reset, Alarm `+1H`/`+5M`) to direct **touchscreen zones** (`on_row3_tapped`) rather than multi-click button timeouts.
 3. **Zero-Stall Radios (BLE OFF & Core-0 5-Minute Wi-Fi/SNTP Bursts)**:
    - Keep Bluetooth/NimBLE disabled unless explicitly required (`~82 KB` extra internal DRAM stays free and avoids RF coexistence jitter).
-   - **Never** run blocking `WiFiClientSecure` / `HTTPClient` calls on Core 1 (`loop()`): pin TLS/HTTP fetches to a Core 0 FreeRTOS task (`stack=8192`).
-   - Run Wi-Fi in periodic duty-cycled bursts (`kWifiSyncIntervalMs = 5 min`), waiting for **both** background API completion and a genuine SNTP callback (`sntp_set_time_sync_notification_cb` / `SNTP_SYNC_STATUS_COMPLETED`, calling `setenv("TZ", ..., 1); tzset();` at boot — never trusting `getLocalTime() >= 2020` alone across warm resets), then tear down `WiFi.disconnect(true); WiFi.mode(WIFI_OFF)` unless the Web Portal is active.
+   - **Never** run blocking `WiFiClientSecure` / `HTTPClient` calls on Core 1 (`loop()`): pin TLS/HTTP fetches to a Core 0 FreeRTOS task (`stack=8192`), copy task arguments and `.reset()` heap owners (`WeatherTaskArgs`) before TLS/HTTP work and strictly before calling `vTaskDelete(nullptr)`, synchronize payload publication and shared `LogRing` access cleanly across cores, and enforce the `16 KiB` body cap on actual decoded bytes (including chunked/unknown-length responses).
+   - Run Wi-Fi in periodic duty-cycled bursts (`kWifiSyncIntervalMs = 5 min`), waiting for **both** background API completion and a genuine SNTP callback (`sntp_set_time_sync_notification_cb` / `SNTP_SYNC_STATUS_COMPLETED`, calling `setenv("TZ", ..., 1); tzset();` at boot and after `M5.begin()` / config updates, storing UTC via `gmtime_r` into `M5.Rtc` with `casio_boot/rtc_utc` + `reconcile_rtc_on_boot()` to migrate legacy local-time RTCs — never trusting `getLocalTime() >= 2020` alone across warm resets), then tear down `WiFi.disconnect(true, true)` / `WiFi.mode(WIFI_OFF)` unless the Web Portal SoftAP is active.
 
 ## 3. Reusable Platform Modules vs App Modules
 

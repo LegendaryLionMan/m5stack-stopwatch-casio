@@ -25,5 +25,8 @@ bool load_watch_config(WatchConfig* out);
 bool save_watch_config(const WatchConfig& cfg);
 bool reset_watch_config_defaults(WatchConfig* out);
 
+bool rtc_time_is_utc();
+bool set_rtc_time_is_utc(bool is_utc);
+
 }  // namespace hw
 }  // namespace watch

@@ -46,6 +46,7 @@ uint32_t s_first_shake_ms = 0;
 uint32_t s_last_shake_ms = 0;
 
 bool s_step_armed = false;
+bool s_has_last_step = false;
 uint32_t s_last_step_ms = 0;
 uint8_t s_stride_confirm = 0;
 uint32_t s_step_count = 0;
@@ -103,9 +104,9 @@ void service_imu(uint32_t now_ms, bool allow_tilt_wake, ImuSnapshot* out) {
     s_step_armed = true;
   } else if (s_step_armed && hp < 0.08f) {
     s_step_armed = false;
-    const uint32_t dt = now_ms - s_last_step_ms;
-    if (dt >= kMinStepIntervalMs) {
-      if (dt <= kMaxStepIntervalMs) {
+    const uint32_t dt = s_has_last_step ? (now_ms - s_last_step_ms) : 0U;
+    if (!s_has_last_step || dt >= kMinStepIntervalMs) {
+      if (s_has_last_step && dt <= kMaxStepIntervalMs) {
         if (s_stride_confirm < 2) {
           ++s_stride_confirm;
           if (s_stride_confirm == 2) {
@@ -118,6 +119,7 @@ void service_imu(uint32_t now_ms, bool allow_tilt_wake, ImuSnapshot* out) {
         s_stride_confirm = 1;
       }
       s_last_step_ms = now_ms;
+      s_has_last_step = true;
     }
   }
 
@@ -276,6 +278,9 @@ uint32_t current_step_count() {
 void reset_step_count() {
   s_step_count = 0;
   s_stride_confirm = 0;
+  s_step_armed = false;
+  s_last_step_ms = 0;
+  s_has_last_step = false;
 }
 
 }  // namespace hw

@@ -48,7 +48,7 @@ Press the **Left Button (`BtnA`)** at any time to cycle through all five modes, 
 | Daily Wake Alarm | System Status (3 Pages) | Always-On Display (AOD) |
 | :---: | :---: | :---: |
 | <img src="qa_screenshots/08_alarm.png" width="220" alt="Daily Alarm"> | <img src="qa_screenshots/05_system_diag.png" width="220" alt="System Diagnostics"> | <img src="qa_screenshots/06_aod_dim.png" width="220" alt="AMOLED Dim AOD"> |
-| **ALARM**: Daily `HH:MM` wake chime with quiet hours (`23:00–06:59`) & battery light-sleep RTC wake. | **SYSTEM**: Page 1 battery/RAM/CPU/IMU health, Page 2 24-entry event log, Page 3 Wi-Fi Hotspot portal. | **AOD**: Ultra-low-power `#000000` burn-in-safe dim screen before battery light sleep. |
+| **ALARM**: Daily `HH:MM` DST-aware wake alarm & battery light-sleep timer wake (hourly chime quiet hours `23:00–06:59`). | **SYSTEM**: Page 1 battery/VBUS/RAM/PSRAM/CPU/IMU health, Page 2 5-line (`44 B` LCD slice) view of the 24-entry `64 B` log ring, Page 3 WPA2 Wi-Fi Hotspot & Setup Key. | **AOD**: Ultra-low-power `#000000` burn-in-safe dim screen before battery light sleep. |
 
 ---
 
@@ -72,10 +72,10 @@ Press the **Left Button (`BtnA`)** at any time to cycle through all five modes, 
 Open **[`quick-reference.html`](quick-reference.html)** directly in Chrome or Edge to manage your watch:
 
 1. **Print or keep the Quick Reference Card** (Tab 1) — clean visual map and wearer cheat-sheet with zero developer jargon.
-2. **Configure over USB or Wi-Fi** (Tab 2) — set your **City label**, **GPS coordinates** (for Open-Meteo weather & sunrise/sunset), **POSIX timezone**, **Wi-Fi credentials**, **Alarm time**, **Hourly chime / Night Quiet Hours**, and **AOD/Sleep timers** (saved persistently in NVS flash).
+2. **Configure over USB or Wi-Fi** (Tab 2) — set your **City label**, **coordinates** (for Open-Meteo weather &amp; sunrise/sunset), **POSIX timezone** (applied immediately, including offline/RTC), **Wi-Fi credentials** (supports UTF-8 SSIDs and open networks), **Alarm time**, **Hourly chime / Night Quiet Hours**, and **AOD/Sleep/EL (`2–30 s`) timers** (validated and saved persistently in NVS flash).
    - **USB Cable**: click **USB Link (Chrome/Edge)** (`115200 baud`).
-   - **Phone Hotspot**: hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to launch `CASIO-SW-XXXX` and browse `http://192.168.4.1`.
-3. **Inspect Live Telemetry & Event Logs** (Tab 3) — monitor battery mV, USB VBUS, Wi-Fi RSSI, step count, heap DRAM/PSRAM, trigger buzzer/LCD tests, and view the 24-entry RAM `LogRing`.
+   - **Phone Hotspot**: hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to launch the WPA2-protected `CASIO-SW-XXXX` hotspot, join with the on-watch password, browse `http://192.168.4.1`, and unlock with the on-watch **Setup Key** (not exposed on the station interface).
+3. **Inspect Live Telemetry &amp; Event Logs** (Tab 3) — monitor battery `%` &amp; `mV` (with USB charging indicator), IMU step count, Wi-Fi IP/RSSI or AP SSID, free DRAM &amp; CPU MHz, crash strikes/safe mode/coredump status, trigger buzzer/LCD tests, and view the full 24-entry (`64`-byte/line) RAM `LogRing` (whereas the watch LCD shows USB VBUS &amp; PSRAM on System Page 1 and the 5 most recent `44`-byte lines on System Page 2).
 
 ---
 
@@ -145,27 +145,27 @@ This repository (`m5stack-stopwatch-casio`) also serves as a clean starter templ
 
 Measured directly on `M5Stack StopWatch (ESP32-S3)` over `COM3` with `tools/bench_hw.py` (`STOPWATCH_BENCH=1` in `m5stack-stopwatch-bench`, compiled out cleanly in `m5stack-stopwatch`):
 
-| Workload | Baseline | Optimized (`v1.0.0`) | Improvement |
+| Workload | Baseline | Optimized | Improvement |
 | :--- | :--- | :--- | :--- |
-| **`idle_clock`** | `5.0 FPS` · Draw `432 us` · LVGL `314 us` · LoopMax `44.0 ms` | **`1.0 FPS`** (exact 1 Hz ticks) · Draw **`104 us`** · LVGL **`13 us`** · LoopMax **`4.9 ms`** | **-75.9% Draw · -95.9% LVGL · -88.8% LoopMax** (`0` spurious label flushes) |
-| **`chrono_running`** | `43.3 FPS` (`4` full draws) · Draw `3135 / 35108 us` · LoopMax `99.9 ms` | **`48.6 FPS`** (`0` full draws) · Draw **`220 / 1200 us`** · LoopMax **`9.8 ms`** | **+12.3% FPS · -93.0% DrawAvg · -90.2% LoopMax** |
-| **`mode_el_burst`** | Draw `30.1 / 104.2 ms` · LVGL `1.18 ms` · LoopMax `181.0 ms` | Draw **`12.4 / 39.1 ms`** · LVGL **`0.29 ms`** · LoopMax **`116.3 ms`** | **-58.9% DrawAvg · -75.6% LVGLAvg · -64 KB Flash** (`~250 KB` free DRAM) |
+| **`idle_clock`** | `5.0 FPS` · Draw `432 us` · LVGL `314 us` · LoopMax `44.0 ms` | **`1.0 FPS`** (exact 1 Hz ticks) · Draw **`116 / 203 us`** · LVGL **`16 us`** · LoopMax **`5.3 ms`** | **-73.1% Draw · -94.9% LVGL · -88.0% LoopMax** (`0` spurious label flushes) |
+| **`chrono_running`** | `43.3 FPS` (`4` full draws) · Draw `3135 / 35108 us` · LoopMax `99.9 ms` | **`49.3 FPS`** (`0` full draws) · Draw **`239 / 1198 us`** · LoopMax **`10.0 ms`** | **+13.9% FPS · -92.4% DrawAvg · -90.0% LoopMax** |
+| **`mode_el_burst`** | Draw `30.1 / 104.2 ms` · LVGL `1.18 ms` · LoopMax `181.0 ms` | Draw **`11.9 / 37.3 ms`** · LVGL **`0.33 ms`** · LoopMax **`117.2 ms`** | **-60.5% DrawAvg · -72.0% LVGLAvg · -63 KB Flash** (`~250 KB` free DRAM) |
 
 Key hardware-verified techniques:
-- **Boot-prebaked PSRAM sprite banks &amp; backdrop pool**: Pre-renders Normal and EL static bezels/ghosts (`s_lcd_static_pool`) and `'0'..'9'`/`'-'`/`' '` hero (`52×88`) + `sec/cs` (`30×48`) sprites (`DigitSpriteCache`) once at startup (`create()`).
+- **Boot-prebaked PSRAM sprite banks &amp; backdrop pool**: Pre-renders Normal and EL static bezels/ghosts (`s_lcd_static_pool`) and `'0'..'9'`/`'-'`/`' '` hero (`52×88`) + `sec/cs` (`30×48`) sprites (`DigitSpriteCache`) once at startup (`create()`), with LVGL partial RGB565 buffers sized via `lv_draw_buf_width_to_stride(panel_width, cf) * kBufferLines` (`44,928 B` at `468 × 48`) in OPI PSRAM.
 - **Even-aligned multi-rect partial invalidation (`PartialRectList`)**: Independently patches changed `MM:SS` digits, colon, individual `sec/cs` digits, and Row-4 bar deltas strictly on even `CO5300` display coordinates.
-- **Unchanged-widget gating**: `compute_outer_ui_sig()`, `UiStyleCache`, and `set_label_text_if_changed()` skip redundant LVGL label/style invalidations during idle frames.
+- **Unchanged-widget gating**: `compute_outer_ui_sig()`, `WeatherBayKey` (`compute_weather_bay_key()`), `UiStyleCache`, and `set_label_text_if_changed()` skip redundant LVGL label/style invalidations during idle frames.
 - **Trimmed LVGL &amp; IRAM entrypoints**: Disables unused `LV_DRAW_SW_SUPPORT_*` formats in [`include/esp32/lv_conf.h`](include/esp32/lv_conf.h) (keeping `RGB565` and `A8`, saving ~63 KB flash), places `lv_tick_inc` / `lv_timer_handler` / `lv_display_flush_ready` in `IRAM_ATTR` via [`include/esp32/lv_attr_esp32.h`](include/esp32/lv_attr_esp32.h), and uses selective `-O2` (`WATCH_HOT_FN`) on tight rasterizers.
-- **Zero-stall Core-0 radios &amp; adaptive loop delay**: Bluetooth stays disabled (`~250 KB` DRAM free); Wi-Fi + TLS Open-Meteo/SNTP sync runs every 5 minutes in Core-0 background bursts before turning off; loop yields dynamically via `lv_timer_handler()` return time when resting (`80 MHz` floor preserves `80 MHz` APB QSPI/I2C timing; `240 MHz` burst before UI transitions).
+- **Zero-stall Core-0 radios &amp; adaptive loop delay**: Bluetooth stays disabled (`~250 KB` DRAM free during bench / `~228–255 KB` free heap in idle release); Wi-Fi + TLS Open-Meteo (`16 KiB` decoded body cap, `WeatherTaskArgs` freed before `vTaskDelete(nullptr)`) + SNTP sync runs every 5 minutes in Core-0 background bursts before turning off; loop yields dynamically via `lv_timer_handler()` return time when resting (`80 MHz` floor preserves `80 MHz` APB QSPI/I2C timing; `240 MHz` burst before UI transitions).
 
 </details>
 
 <details>
 <summary><strong>3. Provisioning APIs (`@JSON` Web Serial, SoftAP REST &amp; <code>watch_config.h</code>)</strong></summary>
 
-- **USB Web Serial (`115200 baud`, 1 KB HWCDC buffers)**: Send newline-delimited JSON commands (`{"cmd":"ping"}`, `{"cmd":"get_config"}`, `{"cmd":"set_config",...}`, `{"cmd":"get_status"}`, `{"cmd":"get_logs"}`, `{"cmd":"action","name":"beep"}`); responses arrive prefixed with `@JSON:{...}` (`wifi_password` always masked as `"wifi_set": true/false`).
-- **SoftAP / Wi-Fi HTTP Portal**: Hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to open `CASIO-SW-XXXX` (`http://192.168.4.1`) or browse its local Wi-Fi IP (`GET/POST /api/config`, `/api/status`, `/api/logs`, `/api/scan`, `/api/action`). Note: pre-AP Wi-Fi scan results are cached safely before calling `WiFi.softAP()`.
-- **Local compile defaults**: Copy [`include/watch_config.h.example`](include/watch_config.h.example) to gitignored `include/watch_config.h` (`WATCH_WIFI_SSID`, `WATCH_WIFI_PASSWORD`, `WATCH_LATITUDE`, `WATCH_LONGITUDE`, `WATCH_TIMEZONE`). Saved `Preferences` NVS keys (`casio_cfg`) override compile defaults at boot.
+- **USB Web Serial (`115200 baud`, 1 KB HWCDC buffers)**: Send newline-delimited JSON commands (`{"cmd":"ping"}`, `{"cmd":"get_config"}`, `{"cmd":"set_config",...}`, `{"cmd":"get_status"}`, `{"cmd":"get_logs"}`, `{"cmd":"action","name":"beep"}`), optionally with `"id"` echoed in `@JSON:{...}` replies; `wifi_password` is always masked as `"wifi_set": true/false` while `get_status` includes `year`, `month`, `day`, `rtc_utc`, and `heap_bytes`.
+- **SoftAP HTTP Portal**: Hold `BtnB` on `SYSTEM` page 3 (`PORT 3/3`) to launch WPA2-protected `CASIO-SW-XXXX` (`http://192.168.4.1`) with a fresh per-session password and Setup Key shown on the watch LCD (`GET/POST /api/config`, `/api/status`, `/api/logs`, `/api/scan`, `/api/action` require `X-Setup-Token` or `Authorization: Bearer` over the SoftAP interface only — never exposed on the station interface). Note: pre-AP Wi-Fi scan results are cached safely before calling `WiFi.softAP()`.
+- **Local compile defaults &amp; NVS keys**: Copy [`include/watch_config.h.example`](include/watch_config.h.example) to gitignored `include/watch_config.h` (`WATCH_APP_NAME`, `WATCH_AP_PREFIX`, `WATCH_DEFAULT_CITY`, `WATCH_WIFI_SSID`, `WATCH_WIFI_PASSWORD`, `WATCH_LATITUDE`, `WATCH_LONGITUDE`, `WATCH_TIMEZONE`). Saved `Preferences` NVS keys in namespace `"casio_cfg"` (`init`, `city`, `lat`, `lon`, `tz`, `ssid`, `pass`, `haptic`, `spk`, `chime`, `tilt`, `aod_s`, `sleep_s`, `preset`, `el_s`, `alarm_en`, `alarm_h`, `alarm_m`, `quiet_h`, `retro`) override compile defaults at boot, while namespace `"casio_boot"` persists `strikes` and `rtc_utc` (legacy local-RTC -> UTC upgrade migration).
 
 </details>
 
@@ -191,6 +191,21 @@ pio run -e m5stack-stopwatch -t upload --upload-port COM3
 ```
 
 </details>
+
+---
+
+## Verification & Unfinished On-Device Checks
+
+- **Completed locally & on `COM3`**:
+  - Native QA (`tools\qa_native.ps1`): 26 unit tests covering DST-aware Zurich alarms, spring-gap/fall-back resolution, collision-free alarm latches, legacy local-RTC upgrade conversion, UTF-8/open SSID config parsing, timer/chrono/AOD formatting, FIFO action queueing, and `WeatherBayKey` invalidation, plus deterministic replay of all 8 screenshots in `qa_screenshots/`.
+  - Browser JS (`quick-reference.html` & `kPortalHtml`) & benchmark tool (`tools/bench_hw.py`) harnesses verifying Web Serial `id` correlation, DOM XSS safety, `esptool` resolution/failure handling, and open-SSID / separate monotonic deadlines.
+  - Both ESP32 builds (`m5stack-stopwatch` and `m5stack-stopwatch-bench`) and live `COM3` checks: legacy local-time `M5.Rtc` migration (`RTC migrated->UTC`) before SNTP, subsequent UTC cold reboot, `get_status` / masked `get_config` / invalid input rejection, immediate offline TZ switch, completed Core-0 weather bursts, SoftAP `portal_on`/`portal_off` STA reconciliation, FIFO `mode` queueing, and `tools\bench_hw.py --port COM3`.
+- **Unfinished physical hardware checks** *(accepted as not executed over USB serial)*:
+  - Forced TLS/HTTP weather failure fetch on hardware (`WeatherTaskArgs` cleanup on error paths verified by code inspection).
+  - Completely air-gapped / Wi-Fi-deprovisioned legacy-RTC cold boot (verified via native tests and pre-SNTP boot window on `COM3`, leaving saved NVS Wi-Fi credentials intact).
+  - Unplugged battery light sleep & GPIO / RTC alarm wakeups (`VBUS < 4000 mV` cannot run while powered over USB `COM3`).
+  - Connecting an external Wi-Fi client to the `CASIO-SW` WPA2 SoftAP (`http://192.168.4.1`) to exercise `401` / `403` / `X-Setup-Token` portal flows over RF.
+  - Hands-on physical button (`BtnA`/`BtnB`) timing/hold-after-wake guards, touchscreen Row-3 taps, IMU wrist gestures, speaker/haptic output, and direct visual AMOLED inspection.
 
 ---
 

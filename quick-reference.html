@@ -291,15 +291,15 @@
         <circle class="pin-bg" cx="686" cy="106" r="8.5"/><text class="pin-txt" x="686" y="106">8</text>
         <text class="callout-title" x="700" y="110">Mode &amp; Split Badges</text>
         <text class="callout-desc" x="682" y="127">Shows 24H, STW RUN/PAU + L1/2,</text>
-        <text class="callout-desc" x="682" y="142">TMR 25M / ALARM!, and EL light tag.</text>
+        <text class="callout-desc" x="682" y="142">TMR 25M / TMR END, WAKE! &amp; EL.</text>
         <polyline class="leader" points="672,124 606,124 544,194"/>
         <circle class="pin-bg" cx="544" cy="194" r="7.5"/><text class="pin-txt" x="544" y="194">8</text>
 
         <rect class="callout-box" x="672" y="170" width="164" height="64"/>
         <circle class="pin-bg" cx="686" cy="184" r="8.5"/><text class="pin-txt" x="686" y="184">9</text>
         <text class="callout-title" x="700" y="188">Bluetooth &amp; Step Counter</text>
-        <text class="callout-desc" x="682" y="205">Glowing blue rune with offline daily</text>
-        <text class="callout-desc" x="682" y="220">steps counted below (e.g. 1.2K).</text>
+        <text class="callout-desc" x="682" y="205">Dimmed rune (BT off); daily steps</text>
+        <text class="callout-desc" x="682" y="220">counted offline below (e.g. 1.2K).</text>
         <polyline class="leader" points="672,202 630,202 606,245"/>
         <circle class="pin-bg" cx="606" cy="245" r="7.5"/><text class="pin-txt" x="606" y="245">9</text>
 
@@ -398,7 +398,7 @@
       </figure>
       <figure>
         <img src="qa_screenshots/05_system_diag.png" alt="System health and telemetry screen">
-        <figcaption><strong>System (3 Subpages)</strong>Battery voltage, Wi-Fi signal, IMU steps, free memory, recent logs &amp; Setup Portal IP.</figcaption>
+        <figcaption><strong>System (3 Subpages)</strong>Battery voltage, Wi-Fi signal, IMU steps, free memory, recent logs &amp; Hotspot Key.</figcaption>
       </figure>
       <figure>
         <img src="qa_screenshots/06_aod_dim.png" alt="Always-On Display ultra-dim black mode">
@@ -427,7 +427,7 @@
         </tr>
         <tr>
           <td><span class="tag">Bell Icon ♪</span></td>
-          <td>Hourly top-of-hour double chime + key chirp enabled.</td>
+          <td>Hourly two-tone top-of-hour chime + key chirp enabled.</td>
           <td>Disappears cleanly when muted from System Page 1 or Setup Hub.</td>
         </tr>
         <tr>
@@ -438,16 +438,16 @@
         <tr>
           <td><span class="tag">LAP 1/2</span> / <span class="tag">00:41.12</span></td>
           <td>Up to 5 Chrono lap splits stored during a timing session.</td>
-          <td>Record by double-clicking Right button or flicking wrist while running.</td>
+          <td>Record by tapping the lower Row-3 band or flicking your wrist while running.</td>
         </tr>
         <tr>
-          <td><span class="tag">TMR 25M</span> / <span class="tag">ALARM!</span></td>
+          <td><span class="tag">TMR 25M</span> / <span class="tag">TMR END</span></td>
           <td>Countdown timer preset length (<code>1M</code>, <code>3M</code>, <code>5M</code>, <code>25M</code>) &amp; completion alert.</td>
           <td>Bottom-left shows projected wall clock completion time (<code>END HH:MM</code>).</td>
         </tr>
         <tr>
           <td><span class="tag">PORT 3/3</span></td>
-          <td>Shows your watch's Wi-Fi setup hotspot name (<code>CASIO-SW-...</code>) and web address.</td>
+          <td>Shows your watch's Wi-Fi setup hotspot name (<code>CASIO-SW-...</code>), password, and Setup Key.</td>
           <td>Hold Right button on System Page 3 to open or close the phone setup portal.</td>
         </tr>
       </tbody>
@@ -461,15 +461,16 @@
       <p>Update city, weather coordinates, Wi-Fi network, sounds, and sleep timers directly on your watch using either a <strong>USB-C cable</strong> (Chrome / Edge) or the watch's built-in <strong>Wi-Fi Portal</strong>.</p>
       <div class="form-grid">
         <div class="field">
-          <label for="http-host">Watch Wi-Fi Address (Optional HTTP Link)</label>
-          <div style="display:flex;gap:8px">
-            <input id="http-host" value="http://192.168.4.1" placeholder="http://192.168.4.1 or http://192.168.1.50">
-            <button class="btn sec" onclick="connectHttp()">Test HTTP</button>
+          <label for="http-host">Watch Hotspot Address &amp; Setup Key (Optional HTTP Link)</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="http-host" style="flex:1.2;min-width:160px" value="http://192.168.4.1" placeholder="http://192.168.4.1">
+            <input id="http-token" type="password" style="flex:1;min-width:130px" placeholder="On-watch Setup Key">
+            <button class="btn sec" onclick="connectHttp()">Connect HTTP</button>
           </div>
-          <small>Turn Portal ON via System Page 3 (hold Right button), join AP <code>CASIO-SW-...</code> or use its LAN IP.</small>
+          <small>Hold Right button on System Page 3 to start WPA2 hotspot <code>CASIO-SW-...</code>, join with the shown password, and enter the on-watch Setup Key.</small>
         </div>
         <div class="field">
-          <label>Quick City Presets</label>
+          <label>Public City Presets (Sample City Centers)</label>
           <div class="presets">
             <button class="btn sec" onclick="applyPreset('ZURICH',47.3769,8.5417,'CET-1CEST,M3.5.0,M10.5.0/3')">Zurich</button>
             <button class="btn sec" onclick="applyPreset('GENEVA',46.2044,6.1432,'CET-1CEST,M3.5.0,M10.5.0/3')">Geneva</button>
@@ -504,7 +505,7 @@
         </div>
         <div class="field">
           <label for="cfg-pass">Wi-Fi Password</label>
-          <input id="cfg-pass" type="password" placeholder="Leave blank to keep stored password">
+          <input id="cfg-pass" type="password" placeholder="Leave blank to keep stored password on same SSID">
         </div>
         <div class="field">
           <label for="cfg-aod">Always-On Dim Delay (seconds, 0 = off)</label>
@@ -541,11 +542,12 @@
       </div>
 
       <div class="checks">
+        <label class="check-item"><input id="cfg-wifi-open" type="checkbox" onchange="toggleOpenWifi()"> Open Wi-Fi Network (no password)</label>
         <label class="check-item"><input id="cfg-alarm-en" type="checkbox"> Daily Wake Alarm Armed</label>
         <label class="check-item"><input id="cfg-haptic" type="checkbox" checked> Vibration Motor Pulses</label>
         <label class="check-item"><input id="cfg-speaker" type="checkbox" checked> Speaker Key Chirp &amp; Alarm</label>
-        <label class="check-item"><input id="cfg-chime" type="checkbox" checked> Top-of-Hour Double Chime</label>
-        <label class="check-item"><input id="cfg-quiet" type="checkbox" checked> Night Quiet Hours (23:00–07:00)</label>
+        <label class="check-item"><input id="cfg-chime" type="checkbox" checked> Top-of-Hour Two-Tone Chime</label>
+        <label class="check-item"><input id="cfg-quiet" type="checkbox" checked> Night Quiet Hours (23:00–06:59)</label>
         <label class="check-item"><input id="cfg-retro" type="checkbox" checked> 8-Bit Chiptune Alarm Melody</label>
         <label class="check-item"><input id="cfg-tilt" type="checkbox" checked> Wrist Raise Tilt-to-Wake</label>
       </div>
@@ -594,8 +596,12 @@
     let serialPort = null;
     let serialReader = null;
     let serialWriter = null;
+    let serialPipeDone = null;
+    let serialEpoch = 0;
     let httpBase = '';
-    let pendingSerialWaiters = [];
+    let httpToken = '';
+    let nextSerialReqId = 1;
+    const pendingSerialRequests = new Map();
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -634,6 +640,39 @@
       $('hero-city').textContent = city;
     }
 
+    function toggleOpenWifi() {
+      const open = $('cfg-wifi-open').checked;
+      $('cfg-pass').disabled = open;
+      if (open) $('cfg-pass').value = '';
+    }
+
+    function clearPendingSerialRequests(reason) {
+      for (const [id, entry] of pendingSerialRequests.entries()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+      }
+      pendingSerialRequests.clear();
+    }
+
+    async function closeSerialPort(reason) {
+      serialEpoch++;
+      clearPendingSerialRequests(reason || 'USB Serial closed');
+      const r = serialReader;
+      const w = serialWriter;
+      const p = serialPort;
+      const pipe = serialPipeDone;
+      serialReader = null;
+      serialWriter = null;
+      serialPort = null;
+      serialPipeDone = null;
+      try { if (r) await r.cancel(); } catch (_) {}
+      try { if (pipe) await pipe; } catch (_) {}
+      try { if (w) w.releaseLock(); } catch (_) {}
+      try { if (p) await p.close(); } catch (_) {}
+      setConnBadge(httpBase ? ('HTTP ' + httpBase.replace(/^https?:\/\//, '')) : 'Not connected', !!httpBase);
+      $('btn-usb').textContent = 'USB Link (Chrome/Edge)';
+    }
+
     async function connectSerial() {
       if (!('serial' in navigator)) {
         $('setup-msg').textContent = 'Web Serial requires desktop Chrome or Edge. Use the Watch Wi-Fi Portal or Offline Header button instead.';
@@ -641,20 +680,18 @@
       }
       try {
         if (serialPort) {
-          try { if (serialReader) await serialReader.cancel(); } catch (_) {}
-          try { if (serialWriter) serialWriter.releaseLock(); } catch (_) {}
-          try { await serialPort.close(); } catch (_) {}
-          serialPort = null;
-          setConnBadge('Disconnected', false);
-          $('btn-usb').textContent = 'USB Link (Chrome/Edge)';
+          await closeSerialPort('Disconnected by user');
+          setConnBadge(httpBase ? ('HTTP ' + httpBase.replace(/^https?:\/\//, '')) : 'Disconnected', !!httpBase);
           return;
         }
-        serialPort = await navigator.serial.requestPort();
-        await serialPort.open({ baudRate: 115200 });
-        serialWriter = serialPort.writable.getWriter();
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        const epoch = ++serialEpoch;
+        serialPort = port;
+        serialWriter = port.writable.getWriter();
         setConnBadge('USB Connected', true);
         $('btn-usb').textContent = 'Disconnect USB';
-        readSerialLoop();
+        readSerialLoop(port, epoch);
         const ping = await sendSerialCmd({ cmd: 'ping' });
         if (ping && ping.ok) {
           $('setup-msg').textContent = 'USB Serial linked to M5Stack StopWatch.';
@@ -662,19 +699,20 @@
           await refreshTelemetry();
         }
       } catch (e) {
+        await closeSerialPort('USB connection failed');
         $('setup-msg').textContent = 'USB connection canceled or busy (' + e.message + ').';
-        setConnBadge('Not connected', false);
       }
     }
 
-    async function readSerialLoop() {
+    async function readSerialLoop(port, epoch) {
       const decoder = new TextDecoderStream();
-      serialPort.readable.pipeTo(decoder.writable).catch(() => {});
-      serialReader = decoder.readable.getReader();
+      serialPipeDone = port.readable.pipeTo(decoder.writable).catch(() => {});
+      const reader = decoder.readable.getReader();
+      serialReader = reader;
       let buf = '';
       try {
         while (true) {
-          const { value, done } = await serialReader.read();
+          const { value, done } = await reader.read();
           if (done) break;
           buf += value;
           let nl;
@@ -685,8 +723,13 @@
             if (line.startsWith('@JSON:')) {
               try {
                 const msg = JSON.parse(line.slice(6));
-                const w = pendingSerialWaiters.shift();
-                if (w) w.resolve(msg);
+                if (msg && msg.id !== undefined && msg.id !== null &&
+                    pendingSerialRequests.has(msg.id)) {
+                  const entry = pendingSerialRequests.get(msg.id);
+                  pendingSerialRequests.delete(msg.id);
+                  clearTimeout(entry.timer);
+                  entry.resolve(msg);
+                }
               } catch (_) {}
             } else {
               appendLogLine(line);
@@ -694,35 +737,94 @@
           }
         }
       } catch (_) {}
+      finally {
+        try { reader.releaseLock(); } catch (_) {}
+        if (epoch === serialEpoch && serialPort === port) {
+          await closeSerialPort('USB Serial disconnected');
+        }
+      }
     }
 
-    async function sendSerialCmd(obj) {
-      if (!serialWriter) throw new Error('USB Serial not open');
-      const payload = new TextEncoder().encode(JSON.stringify(obj) + '\n');
+    async function sendSerialCmd(obj, timeoutMs = 2500) {
+      if (!serialWriter || !serialPort) throw new Error('USB Serial not open');
+      const id = nextSerialReqId++;
+      const wireObj = Object.assign({}, obj, { id });
+      const payload = new TextEncoder().encode(JSON.stringify(wireObj) + '\n');
       const p = new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('Watch response timed out')), 2500);
-        pendingSerialWaiters.push({
-          resolve: data => { clearTimeout(t); resolve(data); }
-        });
+        const timer = setTimeout(() => {
+          pendingSerialRequests.delete(id);
+          reject(new Error('Watch response timed out'));
+        }, timeoutMs);
+        pendingSerialRequests.set(id, { resolve, reject, timer });
       });
-      await serialWriter.write(payload);
+      try {
+        await serialWriter.write(payload);
+      } catch (err) {
+        const entry = pendingSerialRequests.get(id);
+        if (entry) {
+          pendingSerialRequests.delete(id);
+          clearTimeout(entry.timer);
+        }
+        p.catch(() => {});
+        throw err;
+      }
       return p;
+    }
+
+    function httpHeaders(extra) {
+      const h = Object.assign({}, extra || {});
+      const tok = httpToken || $('http-token').value.trim();
+      if (tok) h['X-Setup-Token'] = tok;
+      return h;
+    }
+
+    async function httpFetchJson(url, opts) {
+      const o = Object.assign({}, opts || {});
+      o.headers = httpHeaders(o.headers);
+      const res = await fetch(url, o);
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = { ok: false, error: 'http_' + res.status }; }
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('Unauthorized — enter the Setup Key shown on your watch (System Page 3).');
+      }
+      if (!res.ok && (!data || data.ok !== false)) {
+        throw new Error('HTTP ' + res.status);
+      }
+      return data;
+    }
+
+    function renderScanOptions(aps) {
+      const list = $('scan-list');
+      list.textContent = '';
+      for (const a of (aps || [])) {
+        const opt = document.createElement('option');
+        opt.value = a.ssid || '';
+        opt.textContent = (a.ssid || '') + ' (' + a.rssi + ' dBm)';
+        list.appendChild(opt);
+      }
     }
 
     async function connectHttp() {
       const candidate = $('http-host').value.trim().replace(/\/+$/, '');
+      const tok = $('http-token').value.trim();
       if (!candidate) return;
+      if (!tok) {
+        $('setup-msg').textContent = 'Enter the on-watch Setup Key shown on System Page 3 first.';
+        return;
+      }
+      httpToken = tok;
       try {
-        const st = await fetch(candidate + '/api/status').then(r => r.json());
+        const st = await httpFetchJson(candidate + '/api/status');
         if (st && st.ok) {
           httpBase = candidate;
           setConnBadge('HTTP ' + candidate.replace(/^https?:\/\//, ''), true);
           $('setup-msg').textContent = 'Connected to Watch HTTP Portal at ' + httpBase;
           updateTelemetryUi(st);
           await readWatchConfig();
+          await refreshTelemetry();
         }
       } catch (e) {
-        $('setup-msg').textContent = 'Could not reach ' + candidate + ' — enable Portal on watch (System Page 3).';
+        $('setup-msg').textContent = 'HTTP link failed: ' + e.message;
       }
     }
 
@@ -737,6 +839,11 @@
       if (typeof cf.lon === 'number') $('cfg-lon').value = cf.lon;
       $('cfg-ssid').value = cf.ssid || '';
       $('cfg-pass').value = '';
+      $('cfg-wifi-open').checked = !!(cf.ssid && !cf.wifi_set);
+      $('cfg-pass').placeholder = cf.wifi_set
+        ? 'Leave blank to keep stored password on same SSID'
+        : 'Open network (no password)';
+      toggleOpenWifi();
       $('cfg-aod').value = cf.aod_s ?? 25;
       $('cfg-sleep').value = cf.sleep_s ?? 90;
       $('cfg-el').value = cf.el_s ?? 5;
@@ -755,12 +862,14 @@
 
     function collectConfigForm() {
       const [ahStr, amStr] = ($('cfg-alarm-time').value || '07:30').split(':');
+      const clearPass = $('cfg-wifi-open').checked;
       const cfg = {
         city: ($('cfg-city').value || 'ZURICH').toUpperCase().trim().slice(0, 11),
         tz: $('cfg-tz').value.trim() || 'CET-1CEST,M3.5.0,M10.5.0/3',
         lat: parseFloat($('cfg-lat').value || '999'),
         lon: parseFloat($('cfg-lon').value || '999'),
         ssid: $('cfg-ssid').value.trim(),
+        clear_pass: clearPass,
         aod_s: parseInt($('cfg-aod').value || '25', 10),
         sleep_s: parseInt($('cfg-sleep').value || '90', 10),
         el_s: parseInt($('cfg-el').value || '5', 10),
@@ -775,7 +884,7 @@
         retro: $('cfg-retro').checked,
         tilt_wake: $('cfg-tilt').checked
       };
-      if ($('cfg-pass').value) cfg.pass = $('cfg-pass').value;
+      if (!clearPass && $('cfg-pass').value) cfg.pass = $('cfg-pass').value;
       return cfg;
     }
 
@@ -786,13 +895,13 @@
           if (r.ok && r.config) applyConfigToForm(r.config);
           $('setup-msg').textContent = 'Loaded active settings from Watch flash via USB.';
         } else if (httpBase) {
-          const cf = await fetch(httpBase + '/api/config').then(r => r.json());
+          const cf = await httpFetchJson(httpBase + '/api/config');
           applyConfigToForm(cf);
-          const sc = await fetch(httpBase + '/api/scan').then(r => r.json()).catch(() => ({ aps: [] }));
-          $('scan-list').innerHTML = (sc.aps || []).map(a => `<option value="${a.ssid}">${a.ssid} (${a.rssi} dBm)</option>`).join('');
+          const sc = await httpFetchJson(httpBase + '/api/scan').catch(() => ({ aps: [] }));
+          renderScanOptions(sc.aps || []);
           $('setup-msg').textContent = 'Loaded active settings via Watch HTTP Portal.';
         } else {
-          $('setup-msg').textContent = 'Connect via USB or Test HTTP Portal first.';
+          $('setup-msg').textContent = 'Connect via USB or HTTP Portal first.';
         }
       } catch (e) {
         $('setup-msg').textContent = 'Read failed: ' + e.message;
@@ -802,22 +911,29 @@
     async function saveWatchConfig() {
       const cfg = collectConfigForm();
       try {
+        let r = null;
         if (serialPort) {
-          const r = await sendSerialCmd({ cmd: 'set_config', config: cfg });
-          $('setup-msg').textContent = r.ok ? 'Saved persistently to Watch flash via USB!' : 'Watch rejected config update.';
+          r = await sendSerialCmd({ cmd: 'set_config', config: cfg });
+          $('setup-msg').textContent = r.ok
+            ? 'Saved persistently to Watch flash via USB!'
+            : ('Watch rejected config update: ' + (r.error || 'failed'));
         } else if (httpBase) {
-          const r = await fetch(httpBase + '/api/config', {
+          r = await httpFetchJson(httpBase + '/api/config', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
-          }).then(r => r.json());
-          $('setup-msg').textContent = r.ok ? 'Saved persistently via Watch HTTP Portal!' : 'Watch rejected config update.';
+          });
+          $('setup-msg').textContent = r.ok
+            ? 'Saved persistently via Watch HTTP Portal!'
+            : ('Watch rejected config update: ' + (r.error || 'failed'));
         } else {
           generateHeaderFile();
           $('setup-msg').textContent = 'No live connection — generated offline header snippet below instead.';
           return;
         }
-        $('hero-city').textContent = cfg.city;
-        $('cfg-pass').value = '';
-        await refreshTelemetry();
+        if (r && r.ok) {
+          $('hero-city').textContent = cfg.city;
+          $('cfg-pass').value = '';
+          await refreshTelemetry();
+        }
       } catch (e) {
         $('setup-msg').textContent = 'Save failed: ' + e.message;
       }
@@ -825,14 +941,19 @@
 
     async function sendAction(name) {
       try {
+        let r = null;
         if (serialPort) {
-          await sendSerialCmd({ cmd: 'action', name });
+          r = await sendSerialCmd({ cmd: 'action', name });
         } else if (httpBase) {
-          await fetch(httpBase + '/api/action', {
+          r = await httpFetchJson(httpBase + '/api/action', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name })
           });
         } else {
           $('setup-msg').textContent = 'Connect via USB or Watch HTTP Portal first.';
+          return;
+        }
+        if (r && !r.ok) {
+          $('setup-msg').textContent = 'Watch command failed: ' + (r.error || name);
           return;
         }
         $('setup-msg').textContent = 'Sent watch command: ' + name;
@@ -868,8 +989,8 @@
           }
         } else if (httpBase) {
           const [st, lg] = await Promise.all([
-            fetch(httpBase + '/api/status').then(r => r.json()),
-            fetch(httpBase + '/api/logs').then(r => r.json())
+            httpFetchJson(httpBase + '/api/status'),
+            httpFetchJson(httpBase + '/api/logs')
           ]);
           updateTelemetryUi(st);
           if (lg && lg.logs) {
@@ -883,12 +1004,14 @@
 
     function generateHeaderFile() {
       const cfg = collectConfigForm();
+      const pass = cfg.clear_pass ? '' : ($('cfg-pass').value || '');
       const snippet =
 `#pragma once
 
 // Copy into include/watch_config.h before compiling
+#define WATCH_DEFAULT_CITY "${cfg.city.replace(/"/g, '\\"')}"
 #define WATCH_WIFI_SSID "${cfg.ssid.replace(/"/g, '\\"')}"
-#define WATCH_WIFI_PASSWORD "${($('cfg-pass').value || '').replace(/"/g, '\\"')}"
+#define WATCH_WIFI_PASSWORD "${pass.replace(/"/g, '\\"')}"
 
 #define WATCH_LATITUDE ${Number.isFinite(cfg.lat) ? cfg.lat : 999.0}
 #define WATCH_LONGITUDE ${Number.isFinite(cfg.lon) ? cfg.lon : 999.0}

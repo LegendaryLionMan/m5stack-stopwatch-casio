@@ -10,6 +10,8 @@ enum class WakeCause : uint8_t {
   None = 0,
   Button = 1,
   AlarmTimer = 2,
+  Other = 3,
+  Rejected = 4,
 };
 
 void sample_power_and_memory(State* state);

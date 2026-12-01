@@ -22,9 +22,9 @@ Use this skill whenever creating or updating user-facing manuals, Quick Referenc
    - Clean `@media print` CSS that hides navigation/interactive buttons and lays out the QRC on a crisp single page!
 
 2. **Tab 2 — Live Watch Setup Hub**:
-   - Works over **Web Serial** (`navigator.serial` in Chrome/Edge over USB-C cable) **OR** direct **Watch HTTP URL** (`http://192.168.4.1` or watch Wi-Fi IP via `/api/config`), **plus** a fallback button to download a ready-to-paste `watch_config.h` snippet.
-   - Lets the wearer pick City presets (Zurich, Geneva, London, New York, Tokyo) or custom coordinates + POSIX timezone, Wi-Fi credentials, toggle Speaker/Haptics/Hourly Chime/Tilt-Wake, and set AOD/Sleep/EL/Timer defaults.
+   - Works over **Web Serial** (`navigator.serial` in Chrome/Edge over USB-C cable) **OR** the WPA2-protected **Watch Hotspot (`http://192.168.4.1`)** using the per-session Setup Key shown on System Page 3, **plus** a fallback button to generate a ready-to-paste `watch_config.h` snippet.
+   - Lets the wearer pick Public City presets (Zurich, Geneva, London, New York, Tokyo) or custom coordinates + POSIX timezone, Wi-Fi credentials (including UTF-8 SSIDs and open networks), toggle Speaker/Haptics/Hourly Chime/Tilt-Wake, and set AOD/Sleep/EL/Timer defaults.
 
 3. **Tab 3 — Live Diagnostics & Event Log**:
-   - Shows live watch telemetry pills (Battery %, mV, charging state, step count, Wi-Fi RSSI, free memory, CPU clock, safe mode / core dump alert) and live `LogRing` stream.
+   - Shows live watch telemetry pills (Battery %/mV/charging state, step count, Wi-Fi RSSI/AP SSID, free DRAM, CPU clock, safe mode / core dump alert) and live 64-byte/line `LogRing` stream.
    - Includes one-click hardware test buttons (`Test Beep`, `Test Vibrate`, `Flash EL Light`, `Toggle Portal`, `Record Lap`).

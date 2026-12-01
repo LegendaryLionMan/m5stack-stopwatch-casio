@@ -40,5 +40,5 @@ Use this skill when adding speaker audio, vibration feedback, or motion gestures
 - **Avoid `wasSingleClicked()` / `wasDoubleClicked()` for primary UI actions**: `M5Unified` click detection waits `_msecHold` (`380–500 ms`) after release before reporting a single click, making buttons feel sluggish.
 - Call `mark_user_activity(now)` -> `set_cpu_mhz(240)` **first** inside `handle_buttons()` before rendering the new screen/mode.
 - Use `wasPressed()` (`0 ms` lag) for Mode cycles, Chrono Start/Pause, Timer Start/Pause, and alarm/timer silence.
-- When a short tap shares a button with `wasHold()`, use `M5.BtnB.wasReleased() && !M5.BtnB.wasReleasedAfterHold()` (with a press-consumed flag when waking AOD or silencing ringing alarms) instead of `wasSingleClicked()`.
+- When a short tap shares a button with `wasHold()`, use `M5.BtnB.wasReleased() && !M5.BtnB.wasReleasedAfterHold()` instead of `wasSingleClicked()`, and track a press-consumed flag (`s_btnb_consumed_on_press`) when `wasPressed()` wakes AOD or silences an alert so neither `wasHold()` nor tap release fires until a fresh press.
 - Map secondary shortcuts (Chrono Lap, Timer Reset, Alarm `+1H`/`+5M`) directly onto intuitive **touchscreen zones** (`on_row3_tapped`) rather than multi-click button timeouts.

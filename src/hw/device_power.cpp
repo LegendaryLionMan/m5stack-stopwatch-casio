@@ -57,30 +57,73 @@ WakeCause enter_battery_light_sleep(uint8_t restore_brightness,
   Serial.flush();
   stop_all_feedback();
 
-  M5.Display.sleep();
-  gpio_wakeup_enable(GPIO_NUM_1, GPIO_INTR_LOW_LEVEL);
-  gpio_wakeup_enable(GPIO_NUM_2, GPIO_INTR_LOW_LEVEL);
-  esp_sleep_enable_gpio_wakeup();
+  bool gpio1_armed = false;
+  bool gpio2_armed = false;
+  bool gpio_src_armed = false;
+  bool timer_src_armed = false;
 
-  if (wake_timer_seconds > 0U) {
-    esp_sleep_enable_timer_wakeup(
-        static_cast<uint64_t>(wake_timer_seconds) * 1000000ULL);
+  auto cleanup_wake_sources = [&]() {
+    if (timer_src_armed) {
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    }
+    if (gpio_src_armed) {
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    }
+    if (gpio1_armed) {
+      gpio_wakeup_disable(GPIO_NUM_1);
+    }
+    if (gpio2_armed) {
+      gpio_wakeup_disable(GPIO_NUM_2);
+    }
+  };
+
+  esp_err_t err = gpio_wakeup_enable(GPIO_NUM_1, GPIO_INTR_LOW_LEVEL);
+  if (err == ESP_OK) {
+    gpio1_armed = true;
+    err = gpio_wakeup_enable(GPIO_NUM_2, GPIO_INTR_LOW_LEVEL);
+  }
+  if (err == ESP_OK) {
+    gpio2_armed = true;
+    err = esp_sleep_enable_gpio_wakeup();
+  }
+  if (err == ESP_OK) {
+    gpio_src_armed = true;
+    if (wake_timer_seconds > 0U) {
+      err = esp_sleep_enable_timer_wakeup(
+          static_cast<uint64_t>(wake_timer_seconds) * 1000000ULL);
+      if (err == ESP_OK) {
+        timer_src_armed = true;
+      }
+    }
+  }
+  if (err != ESP_OK) {
+    Serial.printf("[power] wake source setup failed (%d); staying awake.\n",
+                  static_cast<int>(err));
+    cleanup_wake_sources();
+    return WakeCause::Rejected;
   }
 
-  esp_light_sleep_start();
+  M5.Display.sleep();
+  const esp_err_t sleep_err = esp_light_sleep_start();
   const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
 
-  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
-  if (wake_timer_seconds > 0U) {
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
-  }
-  gpio_wakeup_disable(GPIO_NUM_1);
-  gpio_wakeup_disable(GPIO_NUM_2);
-
+  cleanup_wake_sources();
   M5.Display.wakeup();
   M5.Display.setBrightness(restore_brightness);
-  return (cause == ESP_SLEEP_WAKEUP_TIMER) ? WakeCause::AlarmTimer
-                                           : WakeCause::Button;
+
+  if (sleep_err != ESP_OK) {
+    Serial.printf("[power] light sleep rejected (%d); restored display.\n",
+                  static_cast<int>(sleep_err));
+    return WakeCause::Rejected;
+  }
+
+  if (cause == ESP_SLEEP_WAKEUP_TIMER) {
+    return WakeCause::AlarmTimer;
+  }
+  if (cause == ESP_SLEEP_WAKEUP_GPIO) {
+    return WakeCause::Button;
+  }
+  return WakeCause::Other;
 }
 
 }  // namespace hw
