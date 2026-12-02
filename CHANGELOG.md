@@ -4,7 +4,7 @@ All notable changes to **Casio F-91W Smart Watch Face for M5Stack StopWatch (`ES
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v1.0.1] - 2026-12-02
 
 ### Fixed
 - **Alarm Scheduling, DST & Input Guards**: Fixed hour/midnight carry and armed-state preservation in `alarm_cycle_minute_step()`, unified awake and light-sleep alarms around full-date `AlarmKey` / `AlarmOccurrence` latches, added DST-aware POSIX `TZ` sleep calculation (spring gap -> post-gap instant, fall-back -> first occurrence), checked `esp_light_sleep_start()` / wakeup-setup results with full cleanup/display restore on rejection, blocked `BtnB.wasHold()` when `wasPressed()` woke AOD or dismissed an alert, and kept `hourly_chime` independent of System speaker mute.

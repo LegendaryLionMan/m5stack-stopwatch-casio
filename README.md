@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-e8b642?style=for-the-badge" alt="Release v1.0.0"></a>
+  <a href="https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-e8b642?style=for-the-badge" alt="Release v1.0.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2a78f4?style=for-the-badge" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/hardware-M5Stack%20StopWatch%20(ESP32--S3)-0f1b2e?style=for-the-badge" alt="ESP32-S3">
   <img src="https://img.shields.io/badge/UI-LVGL%209.6%20%2B%20M5GFX-137f8e?style=for-the-badge" alt="LVGL 9">
@@ -213,7 +213,7 @@ pio run -e m5stack-stopwatch -t upload --upload-port COM3
 
 This project follows [Semantic Versioning](https://semver.org/) (`vMAJOR.MINOR.PATCH`) using **Git tags** and **[GitHub Releases](https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases)**.
 
-- Current release: **[`v1.0.0`](https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases/tag/v1.0.0)** — see [`CHANGELOG.md`](CHANGELOG.md) for the complete release notes and verified hardware metrics.
+- Current release: **[`v1.0.1`](https://github.com/LegendaryLionMan/m5stack-stopwatch-casio/releases/tag/v1.0.1)** — see [`CHANGELOG.md`](CHANGELOG.md) for the complete release notes and verified hardware metrics.
 - Release tags (`v*`) package clean source archives without local credentials (`include/watch_config.h` is strictly excluded).
 
 ## License

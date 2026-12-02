@@ -79,6 +79,8 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    - **`README.md`** (developer specs, controls, build/QA commands, `@JSON`/REST endpoints).
    - **`AGENTS.md` & `.github/skills/*`** (whenever hardware invariants, rendering rules, or optimizations change).
    Keep `include/watch_config.h` secrets and personal coordinates/SSIDs out of all documentation.
+5. **Mandatory Version Bump & Release Gate Before Every Push**:
+   Whenever preparing to push any commit to `origin`, **always ask the user if they want to increase the version name** (defaulting to incrementing at least the `PATCH` number, e.g., `v1.0.1 -> v1.0.2`, so every push tracks content changes cleanly). Unless the user opts out, update the version badge/link in `README.md`, move release notes under a dated `## [vX.Y.Z] - YYYY-MM-DD` heading in `CHANGELOG.md`, push the branch + `vX.Y.Z` Git tag, and create the GitHub Release via `gh release create`.
 
 ## 5. Included Agent Skills (`.github/skills/`)
 
