@@ -160,7 +160,7 @@ def scan_repo(root: Path = REPO_ROOT) -> list[dict[str, object]]:
                         "file": rel.as_posix(),
                         "line": lineno,
                         "rule": rule,
-                        "snippet": match.group(0)[:36],
+                        "snippet": "[redacted]",
                     })
             for rule, pat in USER_PATH_PATTERNS:
                 for match in pat.finditer(line):
