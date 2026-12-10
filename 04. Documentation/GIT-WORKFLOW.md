@@ -9,11 +9,11 @@ git config --local core.hooksPath .githooks
 python tools/project.py status
 ```
 
-The project generator enables this guard for the new project's first checkout. The guard allows the first push that creates `main` and rejects subsequent direct pushes to it. Each new clone needs its own Git configuration. If the clone already uses a custom hooks path, integrate the `pre-push` check into that hook before changing the path.
+The project generator enables this guard for the new project's first checkout. The guard allows the first push that creates `main`, rejects subsequent direct pushes to `main`, and checks online `origin/main` so stale branch pushes that lack the latest `origin/main` commits are blocked (override intentionally with `STOPWATCH_ALLOW_BEHIND=1`, or skip when offline via `STOPWATCH_OFFLINE=1`). Each new clone needs its own Git configuration. If the clone already uses a custom hooks path, integrate the `pre-push` check into that hook before changing the path.
 
 ## Make and merge a change
 
-1. In a clean working tree, run `git fetch origin` and start a new branch from `origin/main`, for example `git switch -c codex/add-lap-timing origin/main`. Give each task its own branch. A separate Git worktree can hold another branch when working in parallel on one computer.
+1. In a clean working tree, run `python tools/project.py status` (which checks online `origin/main`, latest boilerplate release, and GitHub `in-work` locks automatically), run `git fetch origin`, and start a new branch from `origin/main`, for example `git switch -c codex/add-lap-timing origin/main`. Give each task its own branch. A separate Git worktree can hold another branch when working in parallel on one computer.
 2. Commit the work on that branch and push it with `git push -u origin HEAD`. From another computer, fetch and check out the same remote branch before continuing that task. Coordinate edits when two people or sessions work on the same branch.
 3. Open a pull request into `main`. Describe the change and link its requirement IDs and test evidence. Review the diff, address conflicts or failures, and merge through GitHub once `merge-ready` passes. The check covers the starter and all module jobs.
 4. After the merge, switch to `main` and run `git pull --ff-only`. Start the next change from the updated `origin/main`.

@@ -2,12 +2,12 @@
   "name": "Casio F-91W Smart Watch Face",
   "kind": "project",
   "stage": "05",
-  "focus": "Adopted into boilerplate v1.4.1 as ~49 FPS LVGL 9.6 C152 reference implementation.",
-  "template_revision": "aa6f23edc83552b216607ca089ecd1704c83247b",
+  "focus": "Adopted into boilerplate v1.5.0 as ~49 FPS LVGL 9.6 C152 reference implementation.",
+  "template_revision": "f606dcd06389711eaa1d6cba12eda1c5039d2bb7",
   "boilerplate": {
     "repo": "LegendaryLionMan/legendarylionman-m5stack-stopwatch-boilerplate",
-    "version": "1.4.1",
-    "revision": "aa6f23edc83552b216607ca089ecd1704c83247b",
+    "version": "1.5.0",
+    "revision": "f606dcd06389711eaa1d6cba12eda1c5039d2bb7",
     "synced_at": "2026-12-10"
   },
   "quick_reference": "quick-reference.html",

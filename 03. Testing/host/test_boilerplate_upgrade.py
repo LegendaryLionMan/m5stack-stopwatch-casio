@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -544,3 +545,97 @@ class BoilerplateUpgradeTests(unittest.TestCase):
         })
         self.assertIn("| In Work |", table)
         self.assertIn("#9: [IN WORK] UI pass (claude)", table)
+
+    def test_online_freshness_and_pre_push_hook_block_stale_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin.git"
+            _git(root, "init", "--bare", "--initial-branch=main", str(origin))
+
+            clone_a = root / "clone_a"
+            _git(root, "clone", "--quiet", str(origin), str(clone_a))
+            _git(clone_a, "config", "user.name", "Test Bot")
+            _git(clone_a, "config", "user.email", "test@example.invalid")
+            (clone_a / ".githooks").mkdir()
+            hook_dst = clone_a / ".githooks" / "pre-push"
+            shutil.copy2(ROOT / ".githooks" / "pre-push", hook_dst)
+            hook_dst.chmod(hook_dst.stat().st_mode | 0o111)
+            _git(clone_a, "config", "--local", "core.hooksPath", ".githooks")
+            (clone_a / "README.md").write_text("# v1\n", encoding="utf-8")
+            _commit_all(clone_a, "init main")
+            # Initial push creating remote main must succeed even with hook enabled.
+            _git(clone_a, "push", "--quiet", "-u", "origin", "main")
+
+            fresh = project.check_remote_main_freshness(clone_a)
+            self.assertEqual(fresh["status"], "up-to-date")
+            self.assertFalse(fresh["behind"])
+
+            # Direct push to existing remote main is rejected.
+            _git(clone_a, "commit", "--allow-empty", "-m", "direct main attempt", "--quiet")
+            ahead = project.check_remote_main_freshness(clone_a)
+            self.assertEqual(ahead["status"], "ahead")
+            self.assertFalse(ahead["behind"])
+            direct_proc = subprocess.run(
+                ["git", "push", "origin", "main"],
+                cwd=clone_a,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(direct_proc.returncode, 0)
+            self.assertIn("pull request", direct_proc.stderr.lower())
+
+            # Advance clone_a back to origin/main and start a feature branch.
+            _git(clone_a, "reset", "--hard", "origin/main", "--quiet")
+            _git(clone_a, "checkout", "-q", "-b", "feat/work")
+            (clone_a / "feature.txt").write_text("work\n", encoding="utf-8")
+            _commit_all(clone_a, "feature commit")
+
+            # Push another commit to origin/main from clone_b so clone_a is now behind online origin/main.
+            clone_b = root / "clone_b"
+            _git(root, "clone", "--quiet", str(origin), str(clone_b))
+            _git(clone_b, "config", "user.name", "Other Bot")
+            _git(clone_b, "config", "user.email", "other@example.invalid")
+            (clone_b / "upstream.txt").write_text("new\n", encoding="utf-8")
+            _commit_all(clone_b, "upstream main commit")
+            _git(clone_b, "push", "--quiet", "origin", "main")
+
+            behind = project.check_remote_main_freshness(clone_a)
+            self.assertEqual(behind["status"], "behind")
+            self.assertTrue(behind["behind"])
+
+            offline_res = project.check_remote_main_freshness(clone_a, offline=True)
+            self.assertEqual(offline_res["status"], "offline")
+            self.assertFalse(offline_res["behind"])
+
+            clean_env = os.environ.copy()
+            clean_env.pop("STOPWATCH_OFFLINE", None)
+            clean_env.pop("STOPWATCH_ALLOW_BEHIND", None)
+            stale_push = subprocess.run(
+                ["git", "push", "-u", "origin", "feat/work"],
+                cwd=clone_a,
+                capture_output=True,
+                text=True,
+                env=clean_env,
+            )
+            self.assertNotEqual(stale_push.returncode, 0)
+            self.assertIn("behind online origin/main", stale_push.stderr)
+
+            clean_env["STOPWATCH_ALLOW_BEHIND"] = "1"
+            override_push = subprocess.run(
+                ["git", "push", "-u", "origin", "feat/work"],
+                cwd=clone_a,
+                capture_output=True,
+                text=True,
+                env=clean_env,
+            )
+            self.assertEqual(override_push.returncode, 0, override_push.stderr)
+
+    def test_online_sync_report_offline_schema(self):
+        report = project.doctor_report(ROOT, offline=True)
+        online = report.get("online")
+        self.assertIsInstance(online, dict)
+        self.assertTrue(online["offline"])
+        self.assertEqual(online["remote_main"]["status"], "offline")
+        self.assertEqual(online["github_locks"]["status"], "offline")
+        self.assertIsInstance(online["boilerplate"], dict)
+        self.assertEqual(online["boilerplate"]["status"], "offline")

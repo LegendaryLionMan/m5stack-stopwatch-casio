@@ -4,6 +4,11 @@ All notable changes to **Casio F-91W Smart Watch Face for M5Stack StopWatch (`ES
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Upgraded managed boilerplate tools, host tests, skills, and `.githooks/pre-push` to [`v1.5.0`](https://github.com/LegendaryLionMan/legendarylionman-m5stack-stopwatch-boilerplate/releases/tag/v1.5.0) (guaranteed online `origin/main` / boilerplate / `in-work` checks in `project.py status` & `doctor`, plus `.githooks/pre-push` stale-branch guard).
+
 ## [v1.0.1] - 2026-12-02
 
 ### Fixed

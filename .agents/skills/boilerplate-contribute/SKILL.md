@@ -43,11 +43,12 @@ Before extracting anything upstream:
 
 Because `main` on `LegendaryLionMan/legendarylionman-m5stack-stopwatch-boilerplate` is branch-protected (`merge-ready` required):
 
-1. Check if another agent already holds an active lock before editing:
+1. Check online freshness and active locks before editing:
    ```powershell
+   python tools/project.py status
    python tools/project.py lock --status
    ```
-   (Acquire a lock with `python tools/project.py lock --owner "<harness>" --note "learning: <topic>"` if editing the local boilerplate checkout, and `unlock` before handoff.)
+   (Pull/rebase first if `status` reports `HEAD` behind online `origin/main`, and run `python tools/project.py fleet --markdown` before cross-repo rollouts. Acquire a lock with `python tools/project.py lock --owner "<harness>" --note "learning: <topic>"` if editing the local boilerplate checkout, and `unlock` before handoff.)
 2. **Preferred path (PR)**: In a branch from `origin/main` named `learn/<short-topic>`:
    - Apply the generalized code/playbook/skill change (mirroring `.agents/skills/` and `.github/skills/` identically).
    - Add host tests if changing `tools/` or hygiene rules.
