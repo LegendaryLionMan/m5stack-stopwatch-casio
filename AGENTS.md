@@ -74,8 +74,8 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    ```
    When benchmarking performance optimizations, flash `-e m5stack-stopwatch-bench` (`-D STOPWATCH_BENCH=1`, off in release) and run `python tools\bench_hw.py --port COM3` to compare `FPS`, `draw_us`, `lvgl_us`, `flush_us`, `loop_max_us`, and `dram_kb` before flashing clean `m5stack-stopwatch` back.
 4. **Automatic Documentation Sync Gate (Mandatory Without Asking)**:
-   Whenever you change UI, buttons/touch, telemetry, config/API keys, hardware power/display behavior, radios, or performance code, follow `maintain-stopwatch-docs` and update all matching docs **in the same change cycle** before committing or finishing:
-   - **`quick-reference.html`** (via `stopwatch-user-qrc` — wearer-friendly QRC/controls + Tab 2/3 JSON/API fields, zero dev jargon).
+   Whenever you change UI, buttons/touch, telemetry, config/API keys, hardware power/display behavior, radios, or performance code, follow `maintain-project-docs` and update all matching docs **in the same change cycle** before committing or finishing:
+   - **`quick-reference.html`** (via `stopwatch-quick-reference` — wearer-friendly QRC/controls + Tab 2/3 JSON/API fields, zero dev jargon).
    - **`README.md`** (developer specs, controls, build/QA commands, `@JSON`/REST endpoints).
    - **`AGENTS.md` & `.github/skills/*`** (whenever hardware invariants, rendering rules, or optimizations change).
    Keep `include/watch_config.h` secrets and personal coordinates/SSIDs out of all documentation.
@@ -85,10 +85,10 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
 ## 5. Included Agent Skills (`.github/skills/`)
 
 Read relevant skills before modifying matching subsystems:
-- `create-a-new-app` · `m5stack-stopwatch-display-bringup` · `design-stopwatch-layout`
-- `stopwatch-power-aod` · `stopwatch-sensors-haptics` · `stopwatch-provisioning-nvs`
-- `stopwatch-user-qrc` · `maintain-stopwatch-docs` · `build-test-flash-stopwatch`
-- `diagnose-stopwatch-black-screen`
+- `stopwatch-project` · `maintain-project-docs` · `boilerplate-upgrade` · `boilerplate-contribute`
+- `stopwatch-device-bringup` · `stopwatch-ui-layout` · `stopwatch-power-telemetry`
+- `stopwatch-sensors-audio` · `stopwatch-storage-safemode` · `stopwatch-quick-reference`
+- `build-test-flash-stopwatch`
 
 ## 6. Boilerplate Sync & Online Freshness
 

@@ -5,7 +5,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
-$exe = [IO.Path]::GetFullPath((Join-Path $root ".pio\build\native\program.exe"))
+$python = if ($env:PYTHON) { $env:PYTHON }
+          elseif (Get-Command python -ErrorAction SilentlyContinue) { "python" }
+          else { "python3" }
+$programName = if ($IsWindows -or $env:OS -eq "Windows_NT") { "program.exe" } else { "program" }
+$exe = [IO.Path]::GetFullPath((Join-Path $root (Join-Path ".pio/build/native" $programName)))
 $referenceDir = Join-Path $root "qa_screenshots"
 $scratchRoot = Join-Path ([IO.Path]::GetTempPath()) (
     "m5stack-stopwatch-casio-qa-" + [guid]::NewGuid().ToString("N")
@@ -23,35 +27,52 @@ $expectedNames = @(
     "08_alarm.png"
 )
 
-function Convert-Screenshots([string]$Directory) {
-    try {
-        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
-    }
-    catch {
-        throw "System.Drawing is required to convert screenshots. Run with Windows PowerShell (powershell.exe): $($_.Exception.Message)"
-    }
-    $bmps = Get-ChildItem -LiteralPath $Directory -Filter "*.bmp" -File
-    if (-not $bmps) {
-        throw "No BMP screenshots were generated in $Directory."
-    }
-    foreach ($file in $bmps) {
-        $bitmap = [System.Drawing.Bitmap]::new($file.FullName)
-        try {
-            $pngPath = [IO.Path]::ChangeExtension($file.FullName, ".png")
-            $bitmap.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
-        }
-        finally {
-            $bitmap.Dispose()
-        }
-        Remove-Item -LiteralPath $file.FullName
-    }
-}
+$pyHelper = @'
+import hashlib, json, sys
+from pathlib import Path
+from PIL import Image
+
+mode = sys.argv[1]
+if mode == "convert":
+    for bmp in sorted(Path(sys.argv[2]).glob("*.bmp")):
+        png = bmp.with_suffix(".png")
+        with Image.open(bmp) as im:
+            im.convert("RGBA").save(png)
+        bmp.unlink()
+elif mode == "compare":
+    run_a, run_b, ref_dir = Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+    names = json.loads(sys.argv[5])
+    update = sys.argv[6] == "1"
+    issues = []
+    def rgba_hash(p: Path) -> bytes:
+        with Image.open(p) as im:
+            rgba = im.convert("RGBA")
+            return hashlib.sha256(f"{rgba.width}x{rgba.height}".encode() + rgba.tobytes()).digest()
+    for name in names:
+        pa, pb = run_a / name, run_b / name
+        if not pa.is_file() or not pb.is_file():
+            issues.append(f"FAIL: Missing deterministic screenshot {name}.")
+            continue
+        if rgba_hash(pa) != rgba_hash(pb):
+            issues.append(f"FAIL: Replayed screenshot differs: {name}.")
+            continue
+        if not update:
+            pr = ref_dir / name
+            if not pr.is_file():
+                issues.append(f"FAIL: Missing visual reference {pr}.")
+            elif rgba_hash(pa) != rgba_hash(pr):
+                issues.append(f"FAIL: Screenshot pixel mismatch vs reference: {name}.")
+    for line in issues:
+        print(line)
+    sys.exit(1 if issues else 0)
+'@
 
 try {
     Push-Location $root
     try {
         & pio run -e native
         if ($LASTEXITCODE -ne 0) { throw "Native simulator build failed." }
+        if (-not (Test-Path -LiteralPath $exe)) { throw "Missing native binary: $exe" }
         & $exe --qa-tests
         if ($LASTEXITCODE -ne 0) { throw "Watch feature tests failed." }
 
@@ -65,52 +86,22 @@ try {
         Pop-Location
     }
 
-    Convert-Screenshots $runA
-    Convert-Screenshots $runB
+    & $python -c $pyHelper convert $runA
+    if ($LASTEXITCODE -ne 0) { throw "BMP conversion failed for $runA." }
+    & $python -c $pyHelper convert $runB
+    if ($LASTEXITCODE -ne 0) { throw "BMP conversion failed for $runB." }
 
-    $mismatches = 0
-    foreach ($name in $expectedNames) {
-        $actualA = Join-Path $runA $name
-        $actualB = Join-Path $runB $name
-        if (-not (Test-Path -LiteralPath $actualA) -or
-            -not (Test-Path -LiteralPath $actualB)) {
-            Write-Output "FAIL: Missing deterministic screenshot $name."
-            $mismatches++
-            continue
-        }
-        if ((Get-FileHash -LiteralPath $actualA -Algorithm SHA256).Hash -ne
-            (Get-FileHash -LiteralPath $actualB -Algorithm SHA256).Hash) {
-            Write-Output "FAIL: Replayed screenshot differs: $name."
-            $mismatches++
-        }
-    }
+    $namesJson = ConvertTo-Json -Compress -InputObject $expectedNames
+    $updateFlag = if ($UpdateReferences) { "1" } else { "0" }
+    & $python -c $pyHelper compare $runA $runB $referenceDir $namesJson $updateFlag
+    if ($LASTEXITCODE -ne 0) { throw "Native visual QA failed." }
 
-    if ($mismatches -eq 0 -and $UpdateReferences) {
+    if ($UpdateReferences) {
         New-Item -ItemType Directory -Force -Path $referenceDir | Out-Null
         foreach ($name in $expectedNames) {
-            Copy-Item -LiteralPath (Join-Path $runA $name) `
-                -Destination (Join-Path $referenceDir $name) -Force
+            Copy-Item -LiteralPath (Join-Path $runA $name) -Destination (Join-Path $referenceDir $name) -Force
         }
         Write-Output "Updated visual references in $referenceDir."
-    }
-    elseif (-not $UpdateReferences) {
-        foreach ($name in $expectedNames) {
-            $actual = Join-Path $runA $name
-            $reference = Join-Path $referenceDir $name
-            if (-not (Test-Path -LiteralPath $reference)) {
-                Write-Output "FAIL: Missing visual reference $reference."
-                $mismatches++
-            }
-            elseif ((Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash -ne
-                    (Get-FileHash -LiteralPath $reference -Algorithm SHA256).Hash) {
-                Write-Output "FAIL: Screenshot differs from reference: $name."
-                $mismatches++
-            }
-        }
-    }
-
-    if ($mismatches -ne 0) {
-        throw "Native visual QA failed with $mismatches issue(s)."
     }
     Write-Output "Feature tests and deterministic screenshot checks passed."
 }

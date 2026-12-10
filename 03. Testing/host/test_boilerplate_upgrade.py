@@ -42,7 +42,7 @@ class BoilerplateUpgradeTests(unittest.TestCase):
         self.assertEqual(boilerplate_upgrade.classify_path("03. Testing/host/test_hygiene.py", manifest), "managed")
         self.assertEqual(boilerplate_upgrade.classify_path(".agents/skills/boilerplate-upgrade/SKILL.md", manifest), "managed")
         self.assertEqual(boilerplate_upgrade.classify_path(".github/workflows/pages.yml", manifest), "managed")
-        self.assertEqual(boilerplate_upgrade.classify_path(".github/workflows/release.yml", manifest), "managed")
+        self.assertEqual(boilerplate_upgrade.classify_path(".github/workflows/release.yml", manifest), "merge")
         self.assertEqual(boilerplate_upgrade.classify_path(".github/workflows/verify.yml", manifest), "merge")
         self.assertEqual(boilerplate_upgrade.classify_path("README.md", manifest), "merge")
         self.assertEqual(boilerplate_upgrade.classify_path("companion/index.html", manifest), "merge")
@@ -639,3 +639,10 @@ class BoilerplateUpgradeTests(unittest.TestCase):
         self.assertEqual(online["github_locks"]["status"], "offline")
         self.assertIsInstance(online["boilerplate"], dict)
         self.assertEqual(online["boilerplate"]["status"], "offline")
+
+    def test_sync_github_enable_codeql_dry_run(self):
+        plan = project.sync_github_metadata(
+            ROOT, repo="LegendaryLionMan/demo-watch", dry_run=True, enable_codeql=True
+        )
+        self.assertTrue(plan["enable_codeql"])
+        self.assertEqual(plan["codeql_default_setup"], {"state": "configured", "query_suite": "default"})

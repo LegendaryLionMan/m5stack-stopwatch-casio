@@ -12,22 +12,29 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Security audit, repository hygiene & host tests
+      - name: Install SDL2, pkg-config, PlatformIO & Pillow
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev pkg-config
+          python -m pip install platformio==6.2.0 pillow
+      - name: Security audit, repository hygiene, doctor & host tests
         run: |
           python tools/security_audit.py
           python tools/project.py check
+          python tools/project.py doctor --offline
           python tools/project.py version --offline
           python -B -m unittest discover -s "03. Testing/host"
-      - name: Install PlatformIO & run doctor
-        run: |
-          python -m pip install platformio==6.2.0
-          python tools/project.py doctor
+      - name: Run native SDL2 tests & pixel-exact QA
+        run: pwsh -NoProfile -File tools/qa_native.ps1
       - name: Build ESP32-S3 production & bench firmware
         run: |
           cp include/watch_config.h.example include/watch_config.h
@@ -39,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require verification job to pass
+      - name: Require verification to pass
         env:
           VERIFY_RESULT: ${{ needs.verify.result }}
         run: test "$VERIFY_RESULT" = success

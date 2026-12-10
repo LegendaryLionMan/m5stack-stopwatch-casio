@@ -72,8 +72,10 @@ def check_browser(quick_ref=None):
 <script>
 const result = document.createElement('output');
 result.id = 'owner-card-qa';
+const overview = document.querySelector('.overview');
 result.textContent = JSON.stringify({
-  columns: getComputedStyle(document.querySelector('.overview')).gridTemplateColumns.split(' ').length,
+  hasOverview: Boolean(overview),
+  columns: overview ? getComputedStyle(overview).gridTemplateColumns.split(' ').length : 0,
   documentWidth: document.documentElement.scrollWidth,
   clientWidth: document.documentElement.clientWidth,
   controlCount: document.querySelectorAll('dt').length,
@@ -84,6 +86,7 @@ document.body.append(result);
 """
         page = directory / "probe.html"
         page.write_text(html.replace("</body>", probe + "</body>"), encoding="utf-8")
+        strict_overview = None
         for viewport, expected_columns in ((390, 1), (1120, 2)):
             result = browser(f"--window-size={viewport},850", "--dump-dom", page.as_uri())
             if not result.stdout.strip():
@@ -93,13 +96,15 @@ document.body.append(result);
             if not match:
                 raise ValueError("The owner card layout probe is missing from Chromium's DOM output.")
             layout = json.loads(match[1])
-            if (
-                layout["columns"] != expected_columns
-                or layout["documentWidth"] != layout["clientWidth"]
-                or layout["controlCount"] != 2 or not layout["printAction"]
-            ):
+            strict_overview = bool(layout.get("hasOverview"))
+            if layout["documentWidth"] != layout["clientWidth"] or not layout["printAction"]:
                 raise ValueError(f"Unexpected owner card layout: {layout}")
-            print(f"Owner card at {layout['clientWidth']} px: {expected_columns} column(s), no horizontal overflow.")
+            if strict_overview:
+                if layout["columns"] != expected_columns or layout["controlCount"] != 2:
+                    raise ValueError(f"Unexpected owner card layout: {layout}")
+                print(f"Owner card at {layout['clientWidth']} px: {expected_columns} column(s), no horizontal overflow.")
+            else:
+                print(f"Custom owner card at {layout['clientWidth']} px: no horizontal overflow.")
 
         pdf = directory / "card.pdf"
         result = browser("--no-pdf-header-footer", f"--print-to-pdf={pdf}", card.as_uri())
@@ -107,9 +112,11 @@ document.body.append(result);
             detail = result.stderr.strip() or "no browser diagnostics"
             raise ValueError(f"Chromium exited successfully without a print PDF ({chrome}): {detail}")
         pages = len(re.findall(rb"/Type\s*/Page\b", pdf.read_bytes()))
-        if pages != 1:
+        if strict_overview and pages != 1:
             raise ValueError(f"The owner card printed {pages} pages. Expected one.")
-        print("Owner card prints on one page.")
+        if pages < 1:
+            raise ValueError("The owner card printed zero pages.")
+        print("Owner card prints on one page." if pages == 1 else f"Custom owner card prints ({pages} pages).")
 
 
 if __name__ == "__main__":
