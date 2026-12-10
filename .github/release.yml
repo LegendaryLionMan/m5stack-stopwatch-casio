@@ -1,0 +1,31 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: Firmware & Hardware
+      labels:
+        - firmware
+        - hardware
+    - title: Visual QA & Branding
+      labels:
+        - branding
+        - qa
+        - ui
+    - title: Boilerplate Tooling & Upgrades
+      labels:
+        - tooling
+        - upgrade
+    - title: Documentation & Agent Skills
+      labels:
+        - documentation
+        - skills
+    - title: CI & Dependencies
+      labels:
+        - dependencies
+        - ci
+    - title: Other Changes
+      labels:
+        - "*"

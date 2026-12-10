@@ -1,0 +1,39 @@
+{
+  "eyebrow": "M5STACK STOPWATCH C152 · ESP32-S3 EDITION",
+  "title_white": "CASIO",
+  "title_gold": "F-91W",
+  "subtitle": "Classic Digital Watch Face & Everyday Utility Firmware",
+  "description": "High-contrast 468×468 AMOLED Casio-inspired watch face with live local weather, ~49 FPS lap chrono, Pomodoro countdown timer, wake alarm, and Web Setup Hub.",
+  "pills": [
+    {
+      "label": "Clock + 12H Weather",
+      "tone": "sky"
+    },
+    {
+      "label": "50 Hz Chrono + Laps",
+      "tone": "teal"
+    },
+    {
+      "label": "3-Min Wi-Fi + AOD",
+      "tone": "mint"
+    },
+    {
+      "label": "v1.0.1 · MIT",
+      "tone": "gold"
+    }
+  ],
+  "version": "1.0.1",
+  "github": {
+    "description": "Casio F-91W smart watch face & ESP32-S3 hardware template for M5Stack StopWatch — ~49 FPS AMOLED dial, live weather, chrono laps, Pomodoro timer, alarm & Web Setup Hub.",
+    "topics": [
+      "casio",
+      "esp32-s3",
+      "lvgl",
+      "m5stack",
+      "m5stack-stopwatch",
+      "platformio",
+      "smartwatch"
+    ],
+    "homepage": "https://legendarylionman.github.io/m5stack-stopwatch-casio/"
+  }
+}

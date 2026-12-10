@@ -1,13 +1,20 @@
+"""tools/bench_hw.py — Portable C152 USB serial diagnostics & benchmark runner.
+
+Captures boot/benchmark lines over HWCDC (115200 baud), recovers ESP32-S3 from
+accidental download-mode DTR/RTS resets via ``esptool watchdog_reset``, sends
+optional ``SW1 {...}`` JSON commands, and compares saved JSON metrics.
+"""
+from __future__ import annotations
+
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
-
-import serial
+from typing import Any
 
 
 def resolve_esptool() -> list[str]:
@@ -29,9 +36,7 @@ def resolve_esptool() -> list[str]:
                 info = json.loads(proc.stdout)
                 core_dir = info.get("core_dir", {}).get("value", "")
                 if core_dir:
-                    candidates.append(
-                        Path(core_dir) / "packages" / "tool-esptoolpy" / "esptool.py"
-                    )
+                    candidates.append(Path(core_dir) / "packages" / "tool-esptoolpy" / "esptool.py")
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     candidates.append(Path.home() / ".platformio" / "packages" / "tool-esptoolpy" / "esptool.py")
@@ -42,22 +47,25 @@ def resolve_esptool() -> list[str]:
         found = shutil.which(name)
         if found:
             return [sys.executable, found] if found.endswith(".py") else [found]
-    raise FileNotFoundError(
-        "Could not locate esptool via PlatformIO toolchain (tool-esptoolpy) or PATH."
-    )
+    raise FileNotFoundError("Could not locate esptool via PlatformIO (tool-esptoolpy) or PATH.")
 
 
-def open_port(port: str, do_reset: bool) -> serial.Serial:
-    ser = serial.Serial(port, 115200, timeout=0.25)
+def open_port(port: str, baud: int = 115200, *, do_reset: bool = True):
+    try:
+        import serial  # type: ignore[import-not-found]
+    except ImportError as error:
+        raise RuntimeError("Install pyserial (`pip install pyserial`) to communicate over USB COM ports.") from error
+
+    ser = serial.Serial(port, baud, timeout=0.25)
     if do_reset:
         ser.dtr = False
         ser.rts = True
         time.sleep(0.12)
         ser.rts = False
         ser.dtr = True
-        t0 = time.monotonic()
+        deadline = time.monotonic() + 2.0
         saw_download = False
-        while time.monotonic() - t0 < 2.0:
+        while time.monotonic() < deadline:
             raw = ser.readline()
             if not raw:
                 continue
@@ -65,7 +73,7 @@ def open_port(port: str, do_reset: bool) -> serial.Serial:
             if "waiting for download" in txt:
                 saw_download = True
                 break
-            if "CASIO-style watch face ready" in txt:
+            if "StopWatch ready" in txt:
                 break
         if saw_download:
             ser.close()
@@ -87,209 +95,100 @@ def open_port(port: str, do_reset: bool) -> serial.Serial:
             )
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout).strip()
-                raise RuntimeError(
-                    f"esptool watchdog_reset failed (exit {proc.returncode}): {detail}"
-                )
-            time.sleep(0.6)
-            ser = serial.Serial(port, 115200, timeout=0.25)
-            ser.dtr = True
-            ser.rts = False
-    else:
-        ser.dtr = True
-        ser.rts = False
+                raise RuntimeError(f"Failed to kick ESP32-S3 out of download mode on {port}: {detail}")
+            time.sleep(1.0)
+            ser = serial.Serial(port, baud, timeout=0.25)
     return ser
 
 
-def drain(ser: serial.Serial, seconds: float = 0.15) -> None:
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        ser.readline()
-
-
-def send_cmd(ser: serial.Serial, payload: dict, timeout: float = 2.0, retries: int = 2) -> dict:
-    line = json.dumps(payload, separators=(",", ":")) + "\n"
-    seen = []
-    for attempt in range(retries):
-        ser.write(line.encode("utf-8"))
-        ser.flush()
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
+def collect_serial(
+    port: str,
+    *,
+    baud: int = 115200,
+    duration_s: float = 4.0,
+    do_reset: bool = True,
+    command: str | None = None,
+) -> dict[str, Any]:
+    ser = open_port(port, baud, do_reset=do_reset)
+    lines: list[str] = []
+    bench_metrics: dict[str, Any] = {}
+    json_replies: list[Any] = []
+    try:
+        if command:
+            payload = command if command.startswith("SW1 ") else f"SW1 {command}"
+            ser.write((payload.rstrip() + "\n").encode("utf-8"))
+        deadline = time.monotonic() + duration_s
+        while time.monotonic() < deadline:
             raw = ser.readline()
             if not raw:
                 continue
-            txt = raw.decode("utf-8", "replace").strip()
-            if txt.startswith("@JSON:"):
+            txt = raw.decode("utf-8", "replace").rstrip()
+            if not txt:
+                continue
+            lines.append(txt)
+            if txt.startswith("SW1 "):
                 try:
-                    obj = json.loads(txt[6:])
-                    if obj.get("cmd") == payload.get("cmd"):
-                        if "name" in payload and "name" in obj:
-                            if obj.get("name") == payload.get("name"):
-                                return obj
-                        else:
-                            return obj
+                    json_replies.append(json.loads(txt[4:]))
                 except json.JSONDecodeError:
                     pass
-            if txt:
-                seen.append(txt)
-        # Nudge USB-Serial/JTAG FIFO cleanly before retry.
-        ser.write(b"\n")
-        ser.flush()
-        time.sleep(0.1)
-    raise TimeoutError(f"Timed out waiting for @JSON reply to {payload}; serial={seen}")
-
-
-def wait_until_ready_and_wifi_idle(
-    ser: serial.Serial,
-    ping_timeout_s: float = 18.0,
-    wifi_idle_timeout_s: float = 22.0,
-) -> None:
-    ping_deadline = time.monotonic() + ping_timeout_s
-    while time.monotonic() < ping_deadline:
-        try:
-            res = send_cmd(ser, {"cmd": "ping"}, timeout=1.0)
-            if res.get("ok"):
-                break
-        except TimeoutError:
-            time.sleep(0.2)
-    else:
-        raise TimeoutError(
-            f"Watch did not answer @JSON ping within {ping_timeout_s:.1f}s"
-        )
-
-    # Wait for initial boot Wi-Fi/NTP/weather burst to finish sleeping (~5-14 s)
-    # so steady-state benchmarks aren't overlapped by Wi-Fi association.
-    cfg = send_cmd(ser, {"cmd": "get_config"}, timeout=1.5).get("config", {})
-    if not cfg.get("ssid", ""):
-        time.sleep(0.2)
-        return
-    wifi_deadline = time.monotonic() + wifi_idle_timeout_s
-    last_st = {}
-    last_logs = []
-    while time.monotonic() < wifi_deadline:
-        last_logs = send_cmd(ser, {"cmd": "get_logs"}, timeout=1.5).get("logs", [])
-        joined = " | ".join(last_logs)
-        if any(tag in joined for tag in ("WiFi sleep", "WiFi timeout", "SAFE MODE")):
-            last_st = send_cmd(ser, {"cmd": "get_status"}, timeout=1.5)
-            if not last_st.get("wifi", False):
-                time.sleep(0.2)
-                return
-        time.sleep(0.4)
-    raise TimeoutError(
-        f"Timed out waiting for Wi-Fi radio idle within {wifi_idle_timeout_s:.1f}s "
-        f"(status={last_st}, logs={last_logs})"
-    )
-
-
-def run_workload_idle_clock(ser: serial.Serial) -> dict:
-    send_cmd(ser, {"cmd": "action", "name": "bench_clock"})
-    time.sleep(0.25)
-    drain(ser, 0.05)
-    send_cmd(ser, {"cmd": "action", "name": "reset_perf"})
-    time.sleep(3.0)
-    return send_cmd(ser, {"cmd": "get_perf"})
-
-
-def run_workload_chrono(ser: serial.Serial) -> dict:
-    send_cmd(ser, {"cmd": "action", "name": "chrono_start"})
-    time.sleep(0.25)
-    drain(ser, 0.05)
-    send_cmd(ser, {"cmd": "action", "name": "reset_perf"})
-    time.sleep(3.0)
-    perf = send_cmd(ser, {"cmd": "get_perf"})
-    send_cmd(ser, {"cmd": "action", "name": "chrono_stop"})
-    send_cmd(ser, {"cmd": "action", "name": "bench_clock"})
-    return perf
-
-
-def run_workload_mode_burst(ser: serial.Serial) -> dict:
-    send_cmd(ser, {"cmd": "action", "name": "bench_clock"})
-    time.sleep(0.25)
-    drain(ser, 0.05)
-    send_cmd(ser, {"cmd": "action", "name": "reset_perf"})
-    for _ in range(5):
-        send_cmd(ser, {"cmd": "action", "name": "mode"})
-        time.sleep(0.45)
-        send_cmd(ser, {"cmd": "action", "name": "el"})
-        time.sleep(0.45)
-    perf = send_cmd(ser, {"cmd": "get_perf"})
-    send_cmd(ser, {"cmd": "action", "name": "bench_clock"})
-    return perf
-
-
-def print_summary(results: dict, baseline: dict | None = None) -> None:
-    print(f"\n=== Hardware Benchmark: {results['label']} ({results['port']}) ===")
-    hdr = f"{'Workload':<15} {'FPS':>6} {'Fast/Full':>9} {'Draw avg/max':>13} {'LVGL avg/max':>13} {'Flush avg/max':>14} {'KB/f':>6} {'LoopMax':>8} {'DRAM':>6}"
-    print(hdr)
-    print("-" * len(hdr))
-    for name in ("idle_clock", "chrono_running", "mode_el_burst"):
-        w = results["workloads"][name]
-        kb = (w["flush_avg_px"] * 2.0) / 1024.0
-        fast_full = f"{w['draw_fast']}/{w['draw_full']}"
-        d_us = f"{w['draw_avg_us']}/{w['draw_max_us']}"
-        l_us = f"{w['lvgl_avg_us']}/{w['lvgl_max_us']}"
-        f_us = f"{w['flush_avg_us']}/{w['flush_max_us']}"
-        print(
-            f"{name:<15} {w['flush_fps']:6.1f} {fast_full:>9} {d_us:>13} {l_us:>13} {f_us:>14} {kb:6.1f} {w['loop_max_us']:7d}u {w['dram_kb']:4d}K"
-        )
-        if baseline and name in baseline.get("workloads", {}):
-            b = baseline["workloads"][name]
-            def pct(new_v: float, old_v: float) -> str:
-                if old_v <= 0:
-                    return "n/a"
-                return f"{((new_v - old_v) / old_v) * 100.0:+.1f}%"
-
-            print(
-                f"  vs {baseline['label']:<10} "
-                f"FPS:{pct(w['flush_fps'], b['flush_fps'])}  "
-                f"DrawAvg:{pct(w['draw_avg_us'], b['draw_avg_us'])}  "
-                f"LvglAvg:{pct(w['lvgl_avg_us'], b['lvgl_avg_us'])}  "
-                f"FlushAvg:{pct(w['flush_avg_us'], b['flush_avg_us'])}  "
-                f"LoopMax:{pct(w['loop_max_us'], b['loop_max_us'])}  "
-                f"DRAM:{w['dram_kb'] - b['dram_kb']:+d}K"
-            )
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Benchmark M5Stack StopWatch ESP32-S3 hardware over COM serial")
-    ap.add_argument("--port", default="COM3")
-    ap.add_argument("--label", default="run")
-    ap.add_argument("--out", default="")
-    ap.add_argument("--compare", default="")
-    ap.add_argument("--no-reset", action="store_true")
-    args = ap.parse_args()
-
-    ser = open_port(args.port, do_reset=not args.no_reset)
-    try:
-        wait_until_ready_and_wifi_idle(ser)
-        probe = send_cmd(ser, {"cmd": "get_perf"})
-        if not probe.get("ok"):
-            print("ERROR: Firmware does not expose get_perf. Flash -e m5stack-stopwatch-bench first.", file=sys.stderr)
-            return 2
-
-        workloads = {
-            "idle_clock": run_workload_idle_clock(ser),
-            "chrono_running": run_workload_chrono(ser),
-            "mode_el_burst": run_workload_mode_burst(ser),
-        }
+            if txt.startswith("BENCH "):
+                try:
+                    bench_metrics.update(json.loads(txt[6:]))
+                except json.JSONDecodeError:
+                    pass
     finally:
         ser.close()
-
-    results = {
-        "label": args.label,
-        "port": args.port,
-        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "workloads": workloads,
+    return {
+        "port": port,
+        "baud": baud,
+        "lines": lines,
+        "json_replies": json_replies,
+        "metrics": bench_metrics,
     }
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
 
-    baseline = None
-    if args.compare:
-        baseline = json.loads(Path(args.compare).read_text(encoding="utf-8"))
 
-    print_summary(results, baseline)
+def compare_reports(current: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
+    cur = current.get("metrics") or {}
+    base = baseline.get("metrics") or {}
+    diffs: list[str] = []
+    for key in sorted(set(cur) & set(base)):
+        if isinstance(cur[key], (int, float)) and isinstance(base[key], (int, float)):
+            delta = cur[key] - base[key]
+            pct = f" ({(delta / base[key]) * 100:+.1f}%)" if base[key] else ""
+            diffs.append(f"{key}: {base[key]} -> {cur[key]} ({delta:+g}{pct})")
+    return diffs
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", required=True, help="Serial port (e.g. COM3 or /dev/ttyACM0).")
+    parser.add_argument("--baud", type=int, default=115200)
+    parser.add_argument("--duration", type=float, default=4.0, help="Capture window in seconds.")
+    parser.add_argument("--label", default="run", help="Optional run label stored in JSON output.")
+    parser.add_argument("--no-reset", action="store_true", help="Do not pulse DTR/RTS on open.")
+    parser.add_argument("--cmd", default=None, help="Optional SW1 JSON payload to send after connect.")
+    parser.add_argument("--out", type=Path, default=None, help="Optional JSON output path.")
+    parser.add_argument("--compare", type=Path, default=None, help="Optional baseline JSON to compare metrics.")
+    args = parser.parse_args(argv)
+
+    result = collect_serial(
+        args.port,
+        baud=args.baud,
+        duration_s=args.duration,
+        do_reset=not args.no_reset,
+        command=args.cmd,
+    )
+    result["label"] = args.label
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+    for line in result["lines"]:
+        print(line)
+    if args.compare is not None and args.compare.is_file():
+        baseline = json.loads(args.compare.read_text(encoding="utf-8"))
+        for diff in compare_reports(result, baseline):
+            print(f"COMPARE {diff}")
     return 0
 
 
