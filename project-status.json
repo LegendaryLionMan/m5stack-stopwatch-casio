@@ -1,0 +1,48 @@
+{
+  "name": "Casio F-91W Smart Watch Face",
+  "kind": "project",
+  "stage": "05",
+  "focus": "Adopted into boilerplate v1.4.1 as ~49 FPS LVGL 9.6 C152 reference implementation.",
+  "template_revision": "aa6f23edc83552b216607ca089ecd1704c83247b",
+  "boilerplate": {
+    "repo": "LegendaryLionMan/legendarylionman-m5stack-stopwatch-boilerplate",
+    "version": "1.4.1",
+    "revision": "aa6f23edc83552b216607ca089ecd1704c83247b",
+    "synced_at": "2026-12-10"
+  },
+  "quick_reference": "quick-reference.html",
+  "companion_index": null,
+  "header_banner": "docs/header-banner.png",
+  "extra_allowed_root_dirs": [
+    "docs",
+    "include",
+    "src"
+  ],
+  "qa_gallery_mode": "dials-only",
+  "verification": [
+    {
+      "name": "Native tests and visual QA",
+      "scope": "host",
+      "command": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "tools/qa_native.ps1"
+      ]
+    },
+    {
+      "name": "ESP32 production and bench builds",
+      "scope": "build",
+      "command": [
+        "pio",
+        "run",
+        "-e",
+        "m5stack-stopwatch",
+        "-e",
+        "m5stack-stopwatch-bench"
+      ]
+    }
+  ]
+}

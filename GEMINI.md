@@ -1,0 +1,10 @@
+# Gemini / Antigravity Instructions
+
+This repository uses [`AGENTS.md`](AGENTS.md) and [`04. Documentation/STRUCTURE-POLICY.md`](04.%20Documentation/STRUCTURE-POLICY.md) as the **single canonical source of truth** across all AI coding harnesses.
+
+Before editing any file:
+1. Run `python tools/project.py status` and `python tools/project.py doctor`.
+2. Read [`AGENTS.md`](AGENTS.md) for M5Stack StopWatch C152 architecture, branching/PR workflow, hardware evidence rules, and verification commands.
+3. Read [`04. Documentation/STRUCTURE-POLICY.md`](04.%20Documentation/STRUCTURE-POLICY.md) to keep the repository root spotless (never leave stray reports, logs, or temp scripts at root).
+4. Consult the relevant workflow skill in `.agents/skills/` (mirrored identically in `.github/skills/`).
+5. Run `python tools/security_audit.py` and the matching `python tools/project.py verify` checks before handing off.

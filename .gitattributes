@@ -1,0 +1,12 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+/.githooks/* text eol=lf
+
+# GitHub language stats: vendored config, mirrored skills, and generated headers
+"include/**/lv_conf.h" linguist-vendored=true
+".agents/skills/**" linguist-vendored=true
+".github/skills/**" linguist-vendored=true
+"include/**/*.h" linguist-language=C++
+"src/**/*.h" linguist-language=C++
