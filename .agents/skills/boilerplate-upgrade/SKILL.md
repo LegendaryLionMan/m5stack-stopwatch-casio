@@ -13,7 +13,7 @@ Follow the cross-boilerplate contract in `04. Documentation/BOILERPLATE-UPGRADES
 
 ## 1. Answering "What is your boilerplate version vs latest?"
 
-1. Run `python tools/project.py version` (or `--json` for structured output), or `python tools/project.py fleet --markdown` across all public siblings at once.
+1. Running `python tools/project.py status` or `python tools/project.py doctor` at session start already checks both online `origin/main` and the latest upstream boilerplate release (plus open GitHub `in-work` issues). For an explicit version report, run `python tools/project.py version` (or `--json`), or `python tools/project.py fleet --markdown` across all public siblings (also run weekly via `.github/workflows/fleet-check.yml` in the boilerplate repository).
 2. Report:
    - Recorded boilerplate repo (`m5stack-stopwatch-template` aliases normalize automatically), version, commit revision, and `synced_at` date from `project-status.json` (`boilerplate` block).
    - Latest upstream boilerplate release tag and comparison status (`up-to-date`, `update-available`, `ahead`, `offline`, or `untracked`).

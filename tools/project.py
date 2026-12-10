@@ -611,7 +611,242 @@ def _reset_branding_and_readme(checkout: Path, name: str, *, skip_banner: bool =
             )
 
 
-def show_status(state, root=ROOT):
+def _is_offline(offline: bool = False) -> bool:
+    if offline:
+        return True
+    return os.environ.get("STOPWATCH_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _parse_github_slug_from_url(url: str) -> str | None:
+    match = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", url.strip(), re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def check_remote_main_freshness(
+    root: Path = ROOT,
+    *,
+    offline: bool = False,
+    remote: str = "origin",
+    branch: str = "main",
+    timeout: int = 8,
+) -> dict:
+    root = Path(root).resolve()
+    if _is_offline(offline):
+        return {
+            "status": "offline",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": "",
+            "remote_sha": "",
+            "behind": False,
+            "detail": "Skipped online remote check (offline mode).",
+        }
+    if not (root / ".git").exists():
+        return {
+            "status": "no-git",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": "",
+            "remote_sha": "",
+            "behind": False,
+            "detail": "Not a Git checkout.",
+        }
+    try:
+        head_sha = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return {
+            "status": "unborn",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": "",
+            "remote_sha": "",
+            "behind": False,
+            "detail": "No local HEAD commit yet.",
+        }
+    try:
+        subprocess.check_output(
+            ["git", "remote", "get-url", remote],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {
+            "status": "no-remote",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": head_sha,
+            "remote_sha": "",
+            "behind": False,
+            "detail": f"No Git remote named '{remote}'.",
+        }
+    try:
+        proc = subprocess.run(
+            ["git", "ls-remote", "--heads", remote, f"refs/heads/{branch}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {
+            "status": "unavailable",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": head_sha,
+            "remote_sha": "",
+            "behind": False,
+            "detail": f"Could not reach online {remote}/{branch}.",
+        }
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not lines:
+        return {
+            "status": "unborn",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": head_sha,
+            "remote_sha": "",
+            "behind": False,
+            "detail": f"Remote {remote}/{branch} does not exist yet.",
+        }
+    remote_sha = lines[0].split()[0]
+    if remote_sha == head_sha:
+        return {
+            "status": "up-to-date",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": head_sha,
+            "remote_sha": remote_sha,
+            "behind": False,
+            "detail": f"HEAD matches online {remote}/{branch} ({remote_sha[:7]}).",
+        }
+    anc = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", remote_sha, head_sha],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if anc.returncode == 0:
+        return {
+            "status": "ahead",
+            "remote": remote,
+            "branch": branch,
+            "head_sha": head_sha,
+            "remote_sha": remote_sha,
+            "behind": False,
+            "detail": f"Branch includes online {remote}/{branch} ({remote_sha[:7]}).",
+        }
+    return {
+        "status": "behind",
+        "remote": remote,
+        "branch": branch,
+        "head_sha": head_sha,
+        "remote_sha": remote_sha,
+        "behind": True,
+        "detail": (
+            f"BEHIND online {remote}/{branch} ({remote_sha[:7]} vs HEAD {head_sha[:7]}); "
+            f"run `git fetch {remote} && git pull --ff-only` (or rebase)."
+        ),
+    }
+
+
+def check_online_in_work_issues(
+    root: Path = ROOT,
+    *,
+    offline: bool = False,
+    timeout: int = 8,
+) -> dict:
+    root = Path(root).resolve()
+    if _is_offline(offline):
+        return {"status": "offline", "repo": "", "issues": []}
+    if not (root / ".git").exists():
+        return {"status": "no-git", "repo": "", "issues": []}
+    try:
+        origin_url = subprocess.check_output(
+            ["git", "remote", "get-url", "origin"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "no-remote", "repo": "", "issues": []}
+    slug = _parse_github_slug_from_url(origin_url)
+    if not slug:
+        return {"status": "no-github-remote", "repo": "", "issues": []}
+    try:
+        proc = subprocess.run(
+            ["gh", "issue", "list", "--repo", slug, "--label", "in-work", "--state", "open", "--json", "number,title,url"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+        )
+        issues = json.loads(proc.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+        return {"status": "unavailable", "repo": slug, "issues": []}
+    return {"status": "ok", "repo": slug, "issues": issues}
+
+
+def online_sync_report(
+    root: Path = ROOT,
+    *,
+    offline: bool = False,
+    remote_url: str | None = None,
+) -> dict:
+    root = Path(root).resolve()
+    eff_offline = _is_offline(offline)
+    remote_main = check_remote_main_freshness(root, offline=eff_offline)
+    try:
+        bp_info = boilerplate_upgrade.get_version_info(root, offline=eff_offline, remote_url=remote_url)
+    except (OSError, ValueError):
+        bp_info = None
+    github_locks = check_online_in_work_issues(root, offline=eff_offline)
+    return {
+        "offline": eff_offline,
+        "remote_main": remote_main,
+        "boilerplate": bp_info,
+        "github_locks": github_locks,
+    }
+
+
+def _print_online_sync_lines(online: dict, state: dict | None = None) -> None:
+    rm = online.get("remote_main") or {}
+    if rm:
+        status = rm.get("status")
+        detail = rm.get("detail") or status
+        prefix = "WARNING — " if rm.get("behind") else ""
+        print(f"{prefix}Online {rm.get('remote', 'origin')}/{rm.get('branch', 'main')}: {detail}")
+    bp = online.get("boilerplate")
+    if isinstance(bp, dict):
+        cur = bp.get("current_version")
+        latest = bp.get("latest_version")
+        st = bp.get("status")
+        if st == "update-available":
+            hint = "run `python tools/project.py upgrade --check`" if (state or {}).get("kind") == "project" else "sync local main/tags"
+            print(f"WARNING — Online boilerplate: v{cur or 'untracked'} -> v{latest} available ({hint}).")
+        elif latest:
+            print(f"Online boilerplate ({bp.get('boilerplate_repo')}): v{cur or 'untracked'} vs latest v{latest} ({st}).")
+        elif st == "offline":
+            print(f"Online boilerplate ({bp.get('boilerplate_repo')}): v{cur or 'untracked'} (offline).")
+        else:
+            print(f"Online boilerplate ({bp.get('boilerplate_repo')}): v{cur or 'untracked'} ({st}).")
+    gh_locks = online.get("github_locks") or {}
+    for issue in gh_locks.get("issues") or []:
+        print(f"IN WORK (GitHub #{issue.get('number')}): {issue.get('title')} — {issue.get('url')}")
+
+
+def show_status(state, root=ROOT, *, offline=False, remote_url=None):
     document = STAGES[state["stage"]]
     print(state["name"])
     print(f"Stage: {document.split('/')[0]}")
@@ -626,6 +861,7 @@ def show_status(state, root=ROOT):
     for label, info in lock_status_summary(Path(root)).items():
         if info and not info.get("expired"):
             print(f"IN WORK ({label}): locked by {info.get('owner')} until {info.get('expires_at')} — {info.get('note')}")
+    _print_online_sync_lines(online_sync_report(Path(root), offline=offline, remote_url=remote_url), state=state)
 
 
 def lock_file_path(root: Path, *, hardware: bool = False, hw_lock_path: Path | None = None) -> Path:
@@ -864,7 +1100,7 @@ def _probe_command(command):
         return None
 
 
-def doctor_report(root=ROOT):
+def doctor_report(root=ROOT, *, offline=False, remote_url=None):
     root = Path(root).resolve()
     layout_ok = True
     layout_error = None
@@ -916,6 +1152,7 @@ def doctor_report(root=ROOT):
         "project_status": state,
         "stale_boilerplate_repo": stale_boilerplate_repo,
         "active_locks": {k: v for k, v in lock_status_summary(root).items() if v and not v.get("expired")},
+        "online": online_sync_report(root, offline=offline, remote_url=remote_url),
         "layout_ok": layout_ok,
         "layout_error": layout_error,
         "security_audit_findings": len(findings),
@@ -950,6 +1187,7 @@ def print_doctor(report):
             f"IN WORK ({label}): locked by {info.get('owner')} until {info.get('expires_at')} "
             f"({info.get('note') or 'no note'})"
         )
+    _print_online_sync_lines(report.get("online") or {}, state=report.get("project_status"))
     print(f"Layout & skill parity: {'OK' if report['layout_ok'] else 'FAILED: ' + str(report['layout_error'])}")
     print(f"Security audit: {report['security_audit_findings']} finding(s)")
     tools_info = report["toolchains"]
@@ -997,6 +1235,9 @@ def _initialize_project_tree(
     reset_bug_log(checkout)
     reset_testing_log(checkout)
     reset_changelog(checkout, name, revision, boilerplate_version)
+    fleet_wf = checkout / ".github" / "workflows" / "fleet-check.yml"
+    if fleet_wf.is_file():
+        fleet_wf.unlink()
     _reset_branding_and_readme(checkout, name, skip_banner=skip_banner)
     check(checkout)
     if init_git:
@@ -1116,10 +1357,15 @@ def check_generation():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", help="Show the current stage and document.")
+    status_cmd = commands.add_parser("status", help="Show the current stage, active locks, and online freshness.")
+    status_cmd.add_argument("--offline", action="store_true", help="Skip online origin/main and GitHub release checks.")
+    status_cmd.add_argument("--remote-url", default=None, help=argparse.SUPPRESS)
     commands.add_parser("check", help="Validate status and lifecycle files.")
-    doctor = commands.add_parser("doctor", help="Inspect repository health and local toolchains.")
+    doctor = commands.add_parser("doctor", help="Inspect repository health, online freshness, and local toolchains.")
     doctor.add_argument("--json", action="store_true", help="Print doctor output as JSON.")
+    doctor.add_argument("--offline", action="store_true", help="Skip online origin/main and GitHub release checks.")
+    doctor.add_argument("--strict-online", action="store_true", help="Fail if behind origin/main, outdated vs boilerplate, or remote unreachable.")
+    doctor.add_argument("--remote-url", default=None, help=argparse.SUPPRESS)
     commands.add_parser("check-generation", help="Check a fresh project from the committed template.")
     stage = commands.add_parser("set-stage", help="Record a stage and its current focus.")
     stage.add_argument("stage", choices=STAGES)
@@ -1212,18 +1458,36 @@ def main():
 
     try:
         if args.command == "status":
-            show_status(read_status(ROOT), root=ROOT)
+            show_status(read_status(ROOT), root=ROOT, offline=args.offline, remote_url=args.remote_url)
         elif args.command == "check":
             check(ROOT)
             print("Project files and status are valid.")
         elif args.command == "doctor":
-            report = doctor_report(ROOT)
+            report = doctor_report(ROOT, offline=args.offline, remote_url=args.remote_url)
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
             else:
                 print_doctor(report)
             if not report["layout_ok"] or report["security_audit_findings"] > 0:
                 raise ValueError("Doctor found layout or security audit issues.")
+            if args.strict_online:
+                online = report.get("online") or {}
+                rm = online.get("remote_main") or {}
+                bp = online.get("boilerplate") or {}
+                gh_locks = online.get("github_locks") or {}
+                strict_errors = []
+                if rm.get("behind"):
+                    strict_errors.append(rm.get("detail") or "behind origin/main")
+                elif rm.get("status") == "unavailable":
+                    strict_errors.append(rm.get("detail") or "online origin/main unreachable")
+                if bp.get("status") == "update-available":
+                    strict_errors.append(
+                        f"boilerplate update available: v{bp.get('current_version')} -> v{bp.get('latest_version')}"
+                    )
+                if gh_locks.get("issues"):
+                    strict_errors.append(f"open GitHub in-work lock(s): {len(gh_locks['issues'])}")
+                if strict_errors:
+                    raise ValueError("Strict online check failed: " + "; ".join(strict_errors))
         elif args.command == "check-generation":
             if uses_project_verification(read_status(ROOT)):
                 print("check-generation applies to the boilerplate template only; skipped.")
@@ -1247,7 +1511,9 @@ def main():
         elif args.command == "init":
             init_project(args.name, skip_banner=args.skip_banner, force=args.force)
         elif args.command == "version":
-            info = boilerplate_upgrade.get_version_info(ROOT, offline=args.offline, remote_url=args.remote_url)
+            info = boilerplate_upgrade.get_version_info(
+                ROOT, offline=_is_offline(args.offline), remote_url=args.remote_url
+            )
             if args.json:
                 print(json.dumps(info, indent=2, ensure_ascii=False))
             else:

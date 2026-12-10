@@ -188,15 +188,19 @@ class HygieneTests(unittest.TestCase):
             tmp_root = Path(tmp)
             # Construct synthetic strings dynamically so this test file stays audit-clean.
             bad_path = "C:" + "\\Users\\" + "realperson\\secrets.txt"
-            (tmp_root / "notes.md").write_text(f"Path: {bad_path}\n", encoding="utf-8")
+            fake_key = "ghp_" + ("A1b2C3d4" * 4)
+            (tmp_root / "notes.md").write_text(f"Path: {bad_path}\nKey: {fake_key}\n", encoding="utf-8")
             (tmp_root / "watch_config.h").write_text("#define WIFI_PASS \"demo\"\n", encoding="utf-8")
             findings = security_audit.scan_repo(tmp_root)
             rules = {item["rule"] for item in findings}
             self.assertIn("hardcoded_windows_user_path", rules)
             self.assertIn("tracked_local_secret_file", rules)
+            self.assertIn("api_key_or_token", rules)
+            secret_findings = [item for item in findings if item["rule"] == "api_key_or_token"]
+            self.assertTrue(all(item["snippet"] == "[redacted]" for item in secret_findings))
 
     def test_doctor_report_is_healthy(self):
-        report = project.doctor_report(ROOT)
+        report = project.doctor_report(ROOT, offline=True)
         self.assertTrue(report["layout_ok"], report["layout_error"])
         self.assertEqual(report["security_audit_findings"], 0)
 

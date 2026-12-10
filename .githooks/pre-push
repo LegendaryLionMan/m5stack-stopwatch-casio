@@ -1,5 +1,12 @@
 #!/bin/sh
 
+remote="${1:-origin}"
+remote_main=""
+
+if [ "${STOPWATCH_OFFLINE:-0}" != "1" ]; then
+    remote_main=$(git ls-remote --heads "$remote" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}')
+fi
+
 while read -r local_ref local_oid remote_ref remote_oid; do
     if [ "$remote_ref" = refs/heads/main ]; then
         case "$remote_oid" in
@@ -8,5 +15,23 @@ while read -r local_ref local_oid remote_ref remote_oid; do
                 exit 1
                 ;;
         esac
+    fi
+
+    # Enforce online freshness for branch pushes when remote/main exists.
+    case "$local_ref" in
+        refs/heads/*) ;;
+        *) continue ;;
+    esac
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+
+    if [ "${STOPWATCH_ALLOW_BEHIND:-0}" != "1" ] && [ -n "$remote_main" ]; then
+        if ! git merge-base --is-ancestor "$remote_main" "$local_oid" >/dev/null 2>&1; then
+            echo "Push rejected: branch '$local_ref' is behind online $remote/main ($remote_main)." >&2
+            echo "Run: git fetch $remote && git rebase $remote/main (or STOPWATCH_ALLOW_BEHIND=1 to override)." >&2
+            exit 1
+        fi
     fi
 done

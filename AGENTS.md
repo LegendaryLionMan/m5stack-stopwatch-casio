@@ -89,3 +89,8 @@ Read relevant skills before modifying matching subsystems:
 - `stopwatch-power-aod` · `stopwatch-sensors-haptics` · `stopwatch-provisioning-nvs`
 - `stopwatch-user-qrc` · `maintain-stopwatch-docs` · `build-test-flash-stopwatch`
 - `diagnose-stopwatch-black-screen`
+
+## 6. Boilerplate Sync & Online Freshness
+
+- Start every session with `python tools/project.py status` and `python tools/project.py doctor` (automatically checks online `origin/main`, latest upstream boilerplate release, and GitHub `in-work` locks). Pull/rebase first if behind `origin/main`, and use `git config --local core.hooksPath .githooks` so `.githooks/pre-push` blocks pushes to stale branches or directly to `main`.
+- Use [stopwatch-project](.agents/skills/stopwatch-project/SKILL.md), [boilerplate-upgrade](.agents/skills/boilerplate-upgrade/SKILL.md), and [boilerplate-contribute](.agents/skills/boilerplate-contribute/SKILL.md); coordinate concurrent edits or physical watch flashing with `python tools/project.py lock` / `unlock`.
