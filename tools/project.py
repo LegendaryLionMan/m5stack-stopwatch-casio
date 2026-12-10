@@ -454,6 +454,7 @@ def sync_github_metadata(
     dry_run=False,
     enable_delete_branch=True,
     enable_discussions=False,
+    enable_codeql=False,
     protect_main=False,
     required_check="merge-ready",
 ):
@@ -479,6 +480,7 @@ def sync_github_metadata(
         cmd.extend(["--add-topic", topic])
 
     protection_payload = build_branch_protection_payload(required_check) if protect_main else None
+    codeql_payload = {"state": "configured", "query_suite": "default"} if enable_codeql else None
 
     plan = {
         "repo": repo or "<current>",
@@ -487,18 +489,28 @@ def sync_github_metadata(
         "topics": topics,
         "delete_branch_on_merge": enable_delete_branch,
         "enable_discussions": enable_discussions,
+        "enable_codeql": enable_codeql,
+        "codeql_default_setup": codeql_payload,
         "protect_main": protect_main,
         "branch_protection": protection_payload,
         "command": cmd,
     }
     if not dry_run:
         subprocess.run(cmd, cwd=root, check=True)
-        if protect_main and protection_payload is not None:
-            slug = _resolve_github_slug(Path(root), repo)
+        slug = _resolve_github_slug(Path(root), repo) if (protect_main or enable_codeql) else None
+        if protect_main and protection_payload is not None and slug:
             subprocess.run(
                 ["gh", "api", "-X", "PUT", f"repos/{slug}/branches/main/protection", "--input", "-"],
                 cwd=root,
                 input=json.dumps(protection_payload),
+                text=True,
+                check=True,
+            )
+        if enable_codeql and codeql_payload is not None and slug:
+            subprocess.run(
+                ["gh", "api", "-X", "PATCH", f"repos/{slug}/code-scanning/default-setup", "--input", "-"],
+                cwd=root,
+                input=json.dumps(codeql_payload),
                 text=True,
                 check=True,
             )
@@ -1238,6 +1250,11 @@ def _initialize_project_tree(
     fleet_wf = checkout / ".github" / "workflows" / "fleet-check.yml"
     if fleet_wf.is_file():
         fleet_wf.unlink()
+    release_wf = checkout / ".github" / "workflows" / "release.yml"
+    if release_wf.is_file():
+        release_text = release_wf.read_text(encoding="utf-8")
+        release_text = release_text.replace(" --all --out ", " --env m5stack-stopwatch --out ")
+        release_wf.write_text(release_text, encoding="utf-8", newline="\n")
     _reset_branding_and_readme(checkout, name, skip_banner=skip_banner)
     check(checkout)
     if init_git:
@@ -1416,6 +1433,7 @@ def main():
     sync_gh.add_argument("--dry-run", action="store_true", help="Print the validated GitHub metadata plan without editing.")
     sync_gh.add_argument("--no-delete-branch", action="store_true", help="Do not pass --delete-branch-on-merge.")
     sync_gh.add_argument("--enable-discussions", action="store_true", help="Enable GitHub Discussions on the repository.")
+    sync_gh.add_argument("--enable-codeql", action="store_true", help="Enable GitHub CodeQL default code-scanning setup.")
     sync_gh.add_argument(
         "--protect-main",
         action="store_true",
@@ -1558,6 +1576,7 @@ def main():
                 dry_run=args.dry_run,
                 enable_delete_branch=not args.no_delete_branch,
                 enable_discussions=args.enable_discussions,
+                enable_codeql=args.enable_codeql,
                 protect_main=args.protect_main,
                 required_check=args.required_check,
             )

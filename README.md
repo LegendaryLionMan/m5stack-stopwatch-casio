@@ -134,9 +134,9 @@ This repository (`m5stack-stopwatch-casio`) also serves as a clean starter templ
 
 #### Included Agent Skills (`.github/skills/`)
 
-- [Create a new app](.github/skills/create-a-new-app/SKILL.md) · [Display bring-up](.github/skills/m5stack-stopwatch-display-bringup/SKILL.md) · [Design a watch layout](.github/skills/design-stopwatch-layout/SKILL.md)
-- [Power, AOD &amp; sleep](.github/skills/stopwatch-power-aod/SKILL.md) · [Sensors, audio &amp; haptics](.github/skills/stopwatch-sensors-haptics/SKILL.md) · [Provisioning, NVS &amp; safe mode](.github/skills/stopwatch-provisioning-nvs/SKILL.md)
-- [User QRC &amp; HTML hub](.github/skills/stopwatch-user-qrc/SKILL.md) · [Maintain documentation](.github/skills/maintain-stopwatch-docs/SKILL.md) · [Build, test, and flash](.github/skills/build-test-flash-stopwatch/SKILL.md) · [Diagnose a black screen](.github/skills/diagnose-stopwatch-black-screen/SKILL.md)
+- [StopWatch project workflow](.github/skills/stopwatch-project/SKILL.md) · [Display bring-up](.github/skills/stopwatch-device-bringup/SKILL.md) · [UI layout &amp; circular QA](.github/skills/stopwatch-ui-layout/SKILL.md) · [Build, test, and flash](.github/skills/build-test-flash-stopwatch/SKILL.md)
+- [Power &amp; telemetry](.github/skills/stopwatch-power-telemetry/SKILL.md) · [Sensors, audio &amp; RTC](.github/skills/stopwatch-sensors-audio/SKILL.md) · [Storage &amp; Safe Mode](.github/skills/stopwatch-storage-safemode/SKILL.md) · [Quick Reference](.github/skills/stopwatch-quick-reference/SKILL.md)
+- [Maintain docs &amp; release](.github/skills/maintain-project-docs/SKILL.md) · [Boilerplate upgrade](.github/skills/boilerplate-upgrade/SKILL.md) · [Boilerplate contribute](.github/skills/boilerplate-contribute/SKILL.md)
 
 </details>
 

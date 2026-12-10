@@ -1,7 +1,12 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 
+#ifdef _WIN32
 #include <direct.h>
+#else
+#include <sys/stat.h>
+#define _mkdir(p) mkdir((p), 0755)
+#endif
 #include <time.h>
 
 #include <errno.h>

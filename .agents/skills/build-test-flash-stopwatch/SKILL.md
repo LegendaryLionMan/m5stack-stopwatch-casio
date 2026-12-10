@@ -105,13 +105,13 @@ s.close()"
   are visible.
 - If the screen stays black or resets, save the full serial log from power-on
   and follow
-  [diagnose-stopwatch-black-screen](../diagnose-stopwatch-black-screen/SKILL.md).
+  [stopwatch-device-bringup](../stopwatch-device-bringup/SKILL.md).
 
 ## Completion criteria
 
 - Confirm documentation is synchronized in the same change cycle using
-  [maintain-stopwatch-docs](../maintain-stopwatch-docs/SKILL.md) (`README.md`,
-  `quick-reference.html` / `stopwatch-user-qrc`, `AGENTS.md`, and matching skills)
+  [maintain-project-docs](../maintain-project-docs/SKILL.md) (`README.md`,
+  `quick-reference.html` / `stopwatch-quick-reference`, `AGENTS.md`, and matching skills)
   before committing or reporting done.
 - Report native QA results, device build status, flash/hash status, serial
   startup/runtime evidence, and whether physical screen visibility was checked.

@@ -269,3 +269,70 @@ class HygieneTests(unittest.TestCase):
                         if anchor not in slug_cache[target]:
                             broken.append(f"{md.relative_to(ROOT)}:{lineno} -> missing anchor #{anchor} in {target.name}")
         self.assertEqual(broken, [], "Broken internal Markdown links:\n" + "\n".join(broken))
+
+    def test_no_duplicate_legacy_layout_workflow(self):
+        legacy = ROOT / ".github" / "workflows" / "project-layout.yml"
+        verify = ROOT / ".github" / "workflows" / "verify.yml"
+        if verify.is_file():
+            self.assertFalse(
+                legacy.exists(),
+                "Remove redundant .github/workflows/project-layout.yml (verify.yml already runs project.py check).",
+            )
+
+    def test_verify_workflow_uses_offline_doctor(self):
+        verify = ROOT / ".github" / "workflows" / "verify.yml"
+        if not verify.is_file():
+            return
+        for lineno, line in enumerate(verify.read_text(encoding="utf-8").splitlines(), start=1):
+            if "project.py doctor" in line:
+                self.assertIn(
+                    "--offline",
+                    line,
+                    f".github/workflows/verify.yml:{lineno} must invoke `project.py doctor --offline` in CI.",
+                )
+
+    def test_platformio_pinned_deps_and_portable_sdl(self):
+        pio_ini = ROOT / "platformio.ini"
+        if not pio_ini.is_file():
+            return
+        raw = pio_ini.read_text(encoding="utf-8")
+        self.assertNotIn("msys64", raw.lower(), "Remove hardcoded MSYS2 paths from platformio.ini; use lvgl_sdl_flags.py.")
+        dep_re = re.compile(r"^\s*(m5stack/M5Unified|m5stack/M5GFX|lvgl/lvgl)\b([^;\r\n]*)$", re.M)
+        for match in dep_re.finditer(raw):
+            pkg, spec = match.group(1), match.group(2).strip()
+            self.assertTrue(
+                spec.startswith("@") and "^" not in spec and "~" not in spec,
+                f"Dependency `{pkg} {spec}` in platformio.ini must use an exact `@ <version>` pin.",
+            )
+
+    def test_no_stale_template_slug_in_entry_docs(self):
+        for rel in ("AGENTS.md", "README.md"):
+            path = ROOT / rel
+            if path.is_file():
+                self.assertNotIn(
+                    "m5stack-stopwatch-template",
+                    path.read_text(encoding="utf-8"),
+                    f"Replace stale `m5stack-stopwatch-template` reference in {rel}.",
+                )
+
+    def test_no_superseded_legacy_duplicate_skills(self):
+        superseded = {
+            "m5stack-stopwatch-display-bringup",
+            "diagnose-stopwatch-black-screen",
+            "design-stopwatch-layout",
+            "stopwatch-power-aod",
+            "stopwatch-sensors-haptics",
+            "stopwatch-provisioning-nvs",
+            "stopwatch-user-qrc",
+            "maintain-stopwatch-docs",
+            "create-a-new-app",
+        }
+        for skill_root in (ROOT / ".agents" / "skills", ROOT / ".github" / "skills"):
+            if not skill_root.is_dir():
+                continue
+            present = {p.name for p in skill_root.iterdir() if p.is_dir()} & superseded
+            self.assertEqual(
+                present,
+                set(),
+                f"Superseded pre-boilerplate skills in {skill_root.relative_to(ROOT)}: {sorted(present)}",
+            )
