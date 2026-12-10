@@ -54,7 +54,7 @@ ALLOWED_PLACEHOLDER_USERS = {
     "...",
 }
 
-SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+AUDIT_CONTENT_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "api_key_or_token",
         re.compile(
@@ -82,7 +82,7 @@ USER_PATH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("hardcoded_windows_dev_path", re.compile(r"[A-Za-z]:\\dev\\([^\s\"'`<>)\]]+)", re.IGNORECASE)),
 ]
 
-FORBIDDEN_SECRET_GLOBS = (
+FORBIDDEN_CONFIG_GLOBS = (
     "watch_config.h",
     ".env",
     ".env.*",
@@ -93,11 +93,11 @@ FORBIDDEN_SECRET_GLOBS = (
 )
 
 
-def _is_forbidden_secret_file(rel: Path) -> bool:
+def _is_forbidden_config_file(rel: Path) -> bool:
     name = rel.name
     if name == ".env.example":
         return False
-    return any(fnmatch.fnmatch(name, pattern) for pattern in FORBIDDEN_SECRET_GLOBS)
+    return any(fnmatch.fnmatch(name, pattern) for pattern in FORBIDDEN_CONFIG_GLOBS)
 
 
 def _candidate_files(root: Path) -> list[Path]:
@@ -135,7 +135,7 @@ def scan_repo(root: Path = REPO_ROOT) -> list[dict[str, object]]:
             continue
         if any(part in SKIP_DIRS for part in rel.parts):
             continue
-        if _is_forbidden_secret_file(rel):
+        if _is_forbidden_config_file(rel):
             findings.append({
                 "file": rel.as_posix(),
                 "line": 1,
@@ -153,7 +153,7 @@ def scan_repo(root: Path = REPO_ROOT) -> list[dict[str, object]]:
             continue
 
         for lineno, line in enumerate(text.splitlines(), start=1):
-            for rule, pat in SECRET_PATTERNS:
+            for rule, pat in AUDIT_CONTENT_RULES:
                 match = pat.search(line)
                 if match:
                     findings.append({
