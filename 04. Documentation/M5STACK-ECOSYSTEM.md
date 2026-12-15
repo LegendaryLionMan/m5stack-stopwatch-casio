@@ -1,6 +1,6 @@
 # M5Stack StopWatch Ecosystem — Official Sources & Public Repositories
 
-Reviewed 2026-12-09. Directory of official **M5Stack StopWatch C152 (`ESP32-S3R8`)** hardware/SDK repositories (primary technical references for this boilerplate) alongside public simulators, reference firmwares, and community feature examples.
+Reviewed 2026-12-11. Directory of official **M5Stack StopWatch C152 (`ESP32-S3R8`)**, **LVGL 9.6 (`lvgl.io/docs/open`)**, and **ESP32-S3 / ESP-IDF** hardware/SDK repositories (primary technical references for this boilerplate, summarized in [STACK-REFERENCE.md](STACK-REFERENCE.md)) alongside public simulators, reference firmwares, and community feature examples.
 
 > Before porting code or assets from any external repository, inspect its `LICENSE`, retain required notices, and record the upstream repository and commit SHA in your project plan.
 
@@ -30,9 +30,10 @@ Start here when debugging bring-up, display panels (`CO5300`), power rails (`M5P
 | Repository | Reach for it when |
 | :--- | :--- |
 | [platformio/platform-espressif32](https://github.com/platformio/platform-espressif32) | Checking ESP32-S3 toolchain packages, board manifests, and build flags. |
-| [espressif/esptool](https://github.com/espressif/esptool) | Diagnosing USB upload, bootloader recovery, flash partitions, and `qio_opi` artifacts. |
-| [espressif/esp-idf](https://github.com/espressif/esp-idf) | Checking ESP32-S3 light/deep sleep wake sources, BLE, NVS, USB HWCDC, and PSRAM behavior. |
-| [lvgl/lvgl](https://github.com/lvgl/lvgl) | Optimizing `LVGL 9.6` partial buffers, fonts, circular layouts, and SDL2 pointer/input replay. |
+| [espressif/esptool](https://github.com/espressif/esptool) | Diagnosing USB upload, bootloader recovery (`esptool v5` kebab-case CLI), flash partitions, and `qio_opi` artifacts. |
+| [espressif/esp-idf](https://github.com/espressif/esp-idf) & [ESP32-S3 Docs](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/index.html) | Light/deep sleep wake sources, `ULP-RISC-V`, `NimBLE`, `ESP-NOW`, `ESP-DSP` / PIE SIMD, HWCDC USB-Serial/JTAG, and core dumps. |
+| **[LVGL 9.6 Open Docs (`lvgl.io/docs/open`)](https://lvgl.io/docs/open)** · [lvgl/lvgl](https://github.com/lvgl/lvgl) | Official LVGL 9.6 portal (`LV_EVENT_INVALIDATE_AREA` rounder, dual partial PSRAM buffers, `lv_observer`, round `lv_scale`, `lv_group`, `TinyTTF`, `ThorVG`/`lv_lottie`, `LV_USE_SYSMON`). |
+| [ArduinoJson v7 Docs](https://arduinojson.org/) & [ESP Web Tools](https://esphome.github.io/esp-web-tools/) | Embedded JSON `Filter` parsing (`v7.4`) and same-origin GitHub Pages USB Web Serial flashing (`manifest.json` + `*-merged.bin`). |
 
 ---
 
