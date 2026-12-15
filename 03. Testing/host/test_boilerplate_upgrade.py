@@ -207,6 +207,7 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/boilerplate_upgrade.py",
                 "tools/boilerplate-manifest.json",
                 "tools/bench_hw.py",
+                "tools/build_pages_hub.py",
                 "tools/release_package.py",
                 "README.md",
                 "04. Documentation/header-banner.png",
@@ -214,6 +215,7 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "04. Documentation/PROJECTS.md",
                 "04. Documentation/BOILERPLATE-UPGRADES.md",
                 "04. Documentation/HARDWARE-PLAYBOOK.md",
+                "04. Documentation/STACK-REFERENCE.md",
                 ".gitattributes",
                 ".github/release.yml",
                 ".github/dependabot.yml",
@@ -355,12 +357,16 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 },
             ]
             project.write_status(checkout, status)
-            shutil.copy2(ROOT / "tools" / "project.py", checkout / "tools" / "project.py")
-            shutil.copy2(ROOT / "tools" / "boilerplate_upgrade.py", checkout / "tools" / "boilerplate_upgrade.py")
-            (checkout / ".github" / "ISSUE_TEMPLATE" / "boilerplate_learning.md").write_text(
-                (ROOT / ".github" / "ISSUE_TEMPLATE" / "boilerplate_learning.md").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            for rel in (
+                "tools/project.py",
+                "tools/boilerplate_upgrade.py",
+                "tools/build_pages_hub.py",
+                "04. Documentation/STACK-REFERENCE.md",
+                ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
+            ):
+                dst = checkout / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel, dst)
             for root_dir in (".agents/skills", ".github/skills"):
                 dst = checkout / root_dir / "boilerplate-contribute" / "SKILL.md"
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -514,7 +520,13 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 ],
             }
             project.write_status(checkout, status)
-            for rel in ("tools/project.py", "tools/boilerplate_upgrade.py", ".github/ISSUE_TEMPLATE/boilerplate_learning.md"):
+            for rel in (
+                "tools/project.py",
+                "tools/boilerplate_upgrade.py",
+                "tools/build_pages_hub.py",
+                "04. Documentation/STACK-REFERENCE.md",
+                ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
+            ):
                 dst = checkout / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / rel, dst)

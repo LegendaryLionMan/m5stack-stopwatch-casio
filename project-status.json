@@ -3,12 +3,12 @@
   "kind": "project",
   "stage": "05",
   "focus": "Adopted into boilerplate v1.6.0 as ~49 FPS LVGL 9.6 C152 reference implementation.",
-  "template_revision": "f6b683b25e7c0b6a45ee9b09040a4fe21a705d37",
+  "template_revision": "b898c8746c52c7398748a62b5c6ff10f6025bcea",
   "boilerplate": {
     "repo": "LegendaryLionMan/legendarylionman-m5stack-stopwatch-boilerplate",
-    "version": "1.6.0",
-    "revision": "f6b683b25e7c0b6a45ee9b09040a4fe21a705d37",
-    "synced_at": "2026-12-10"
+    "version": "1.7.1",
+    "revision": "b898c8746c52c7398748a62b5c6ff10f6025bcea",
+    "synced_at": "2026-12-15"
   },
   "quick_reference": "quick-reference.html",
   "companion_index": null,

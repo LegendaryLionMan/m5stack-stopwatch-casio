@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -50,13 +51,67 @@ def resolve_esptool() -> list[str]:
     raise FileNotFoundError("Could not locate esptool via PlatformIO (tool-esptoolpy) or PATH.")
 
 
+def esptool_version(esptool_cmd: list[str]) -> tuple[int, ...]:
+    """Return the parsed (major, minor) tuple for the resolved esptool binary."""
+    try:
+        proc = subprocess.run(
+            [*esptool_cmd, "version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        match = re.search(r"\bv?(\d+)\.(\d+)", output)
+        if match:
+            return (int(match.group(1)), int(match.group(2)))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return (5, 0)
+
+
+def esptool_reset_args(
+    major_version: int,
+    *,
+    before: str = "no_reset",
+    after: str = "watchdog_reset",
+    command: str = "read_mac",
+) -> list[str]:
+    """Format esptool CLI reset arguments for v5+ (kebab-case) vs v4 (underscore)."""
+    norm = (lambda s: s.replace("_", "-")) if major_version >= 5 else (lambda s: s)
+    return ["--before", norm(before), "--after", norm(after), norm(command)]
+
+
+def open_reopened_port(serial_mod: Any, port: str, baud: int, *, timeout_s: float = 5.0) -> Any:
+    """Poll briefly until the ESP32-S3 USB-Serial/JTAG port re-enumerates after reset."""
+    time.sleep(0.3)
+    deadline = time.monotonic() + timeout_s
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            ser = serial_mod.Serial(None, baud, timeout=0.25, dsrdtr=False, rtscts=False)
+            ser.port = port
+            ser.dtr = False
+            ser.rts = False
+            ser.open()
+            return ser
+        except (OSError, Exception) as error:
+            last_error = error
+            time.sleep(0.05)
+    raise RuntimeError(f"Timed out waiting for {port} to re-enumerate: {last_error}")
+
+
 def open_port(port: str, baud: int = 115200, *, do_reset: bool = True):
     try:
         import serial  # type: ignore[import-not-found]
     except ImportError as error:
         raise RuntimeError("Install pyserial (`pip install pyserial`) to communicate over USB COM ports.") from error
 
-    ser = serial.Serial(port, baud, timeout=0.25)
+    ser = serial.Serial(None, baud, timeout=0.25, dsrdtr=False, rtscts=False)
+    ser.port = port
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
     if do_reset:
         ser.dtr = False
         ser.rts = True
@@ -78,26 +133,23 @@ def open_port(port: str, baud: int = 115200, *, do_reset: bool = True):
         if saw_download:
             ser.close()
             esptool_cmd = resolve_esptool()
+            major = esptool_version(esptool_cmd)[0]
             proc = subprocess.run(
                 [
                     *esptool_cmd,
                     "--port",
                     port,
-                    "--before",
-                    "no_reset",
-                    "--after",
-                    "watchdog_reset",
-                    "read_mac",
+                    *esptool_reset_args(major),
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout).strip()
+            detail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            # Windows USB-Serial/JTAG disconnects mid-close right after watchdog reset fires.
+            if proc.returncode != 0 and "Hard resetting with a watchdog" not in detail:
                 raise RuntimeError(f"Failed to kick ESP32-S3 out of download mode on {port}: {detail}")
-            time.sleep(1.0)
-            ser = serial.Serial(port, baud, timeout=0.25)
+            ser = open_reopened_port(serial, port, baud)
     return ser
 
 

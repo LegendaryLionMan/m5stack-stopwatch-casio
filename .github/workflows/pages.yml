@@ -5,9 +5,16 @@ on:
     branches: [main]
     paths:
       - "quick-reference.html"
-      - "docs/header-banner.png"
-      - "qa_screenshots/**"
+      - "companion/**"
+      - "tools/branding.json"
+      - "tools/build_pages_hub.py"
+      - "04. Documentation/header-banner.png"
+      - "docs/header-banner*.png"
+      - "04. Documentation/DEVELOPMENT.md"
+      - "project-status.json"
       - ".github/workflows/pages.yml"
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -25,48 +32,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Stage zero-CDN static Owner Hub bundle
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download latest merged firmware binaries for ESP Web Tools
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p ".tmp/pages-site/docs" ".tmp/pages-site/qa_screenshots"
-          cp quick-reference.html ".tmp/pages-site/quick-reference.html"
-          cp docs/header-banner.png ".tmp/pages-site/docs/header-banner.png"
-          cp qa_screenshots/*.png ".tmp/pages-site/qa_screenshots/"
-          cat <<'EOF' > ".tmp/pages-site/index.html"
-          <!doctype html>
-          <html lang="en">
-          <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <meta name="color-scheme" content="dark">
-            <title>Casio F-91W Smart Watch Face &mdash; Owner Hub</title>
-            <style>
-              body { margin: 0; font-family: system-ui, sans-serif; background: #070b16; color: #f8fafc;
-                     min-height: 100vh; display: grid; place-items: center; padding: 1.5rem; }
-              main { max-width: 780px; width: 100%; background: #0e1730; border: 1px solid #2b3a55;
-                     border-radius: 16px; padding: 1.75rem; box-sizing: border-box; }
-              img { width: 100%; border-radius: 10px; display: block; margin-bottom: 1.25rem; }
-              h1 { margin: 0 0 .35rem; font-size: 1.75rem; }
-              .sub { color: #7dd3fc; font-weight: 600; margin: 0 0 .75rem; font-size: .95rem; }
-              p { color: #cbd5e1; line-height: 1.55; margin: 0 0 1.25rem; }
-              .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
-              a.btn { display: inline-flex; align-items: center; min-height: 44px; padding: .6rem 1.15rem;
-                      border-radius: 10px; font-weight: 700; text-decoration: none; }
-              .primary { background: #c8f690; color: #172013; }
-            </style>
-          </head>
-          <body>
-            <main>
-              <img src="docs/header-banner.png" alt="Casio F-91W Smart Watch Face">
-              <h1>Casio F-91W Smart Watch Face</h1>
-              <div class="sub">Classic Digital Watch Face &amp; Everyday Utility Firmware</div>
-              <p>Open the offline Owner Quick Reference &amp; USB / Wi-Fi Web Setup Hub for M5Stack StopWatch C152.</p>
-              <div class="actions">
-                <a class="btn primary" href="quick-reference.html">Open Owner Quick Reference &amp; Setup Hub</a>
-              </div>
-            </main>
-          </body>
-          </html>
-          EOF
+          mkdir -p .tmp/pages-firmware
+          gh release download --repo "${{ github.repository }}" --pattern "*-merged.bin" --dir .tmp/pages-firmware || true
+      - name: Stage Owner Hub & ESP Web Tools manifest
+        run: python tools/build_pages_hub.py --out .tmp/pages-site --firmware-dir .tmp/pages-firmware
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
