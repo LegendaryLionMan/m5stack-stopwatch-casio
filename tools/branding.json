@@ -18,11 +18,11 @@
       "tone": "mint"
     },
     {
-      "label": "v1.0.1 · MIT",
+      "label": "v1.1.0 · MIT",
       "tone": "gold"
     }
   ],
-  "version": "1.0.1",
+  "version": "1.1.0",
   "github": {
     "description": "Casio F-91W smart watch face & ESP32-S3 hardware template for M5Stack StopWatch — ~49 FPS AMOLED dial, live weather, chrono laps, Pomodoro timer, alarm & Web Setup Hub.",
     "topics": [
