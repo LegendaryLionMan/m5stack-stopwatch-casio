@@ -584,6 +584,69 @@ def _gh_endpoint_ok(endpoint: str) -> bool:
         return False
 
 
+def _gh_optional_json(endpoint: str) -> Any:
+    try:
+        return _gh_json(["api", endpoint])
+    except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _gh_security_posture(slug: str) -> dict[str, Any]:
+    repo_meta = _gh_optional_json(f"repos/{slug}")
+    sec_analysis = (repo_meta or {}).get("security_and_analysis") if isinstance(repo_meta, dict) else None
+    push_prot = None
+    if isinstance(sec_analysis, dict):
+        pp_raw = (sec_analysis.get("secret_scanning_push_protection") or {}).get("status")
+        push_prot = (pp_raw == "enabled") if pp_raw is not None else None
+    dep_alerts = _gh_optional_json(f"repos/{slug}/dependabot/alerts?state=open&per_page=100")
+    cql_alerts = _gh_optional_json(f"repos/{slug}/code-scanning/alerts?state=open&per_page=100")
+    sec_alerts = _gh_optional_json(f"repos/{slug}/secret-scanning/alerts?state=open&per_page=100")
+    gate_status = "unknown"
+    try:
+        runs = _gh_json(["run", "list", "--repo", slug, "--workflow", "security-scan.yml", "--limit", "1", "--json", "status,conclusion"])
+        if runs:
+            gate_status = "passed" if runs[0].get("conclusion") == "success" else (
+                "pending" if runs[0].get("status") != "completed" else "failed"
+            )
+    except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+        pass
+    return {
+        "security_gate": gate_status,
+        "push_protection": push_prot,
+        "dependabot_alerts": len(dep_alerts) if isinstance(dep_alerts, list) else None,
+        "codeql_alerts": len(cql_alerts) if isinstance(cql_alerts, list) else None,
+        "secret_alerts": len(sec_alerts) if isinstance(sec_alerts, list) else None,
+    }
+
+
+def enable_repo_security(slug: str) -> dict[str, Any]:
+    """Enable Dependabot alerts, automated security fixes, secret scanning, push protection, and CodeQL."""
+    results: dict[str, Any] = {"repo": slug}
+    cmds: list[tuple[str, list[str]]] = [
+        ("vulnerability_alerts", ["gh", "api", "-X", "PUT", f"repos/{slug}/vulnerability-alerts"]),
+        ("automated_security_fixes", ["gh", "api", "-X", "PUT", f"repos/{slug}/automated-security-fixes"]),
+        (
+            "secret_scanning_and_push_protection",
+            [
+                "gh", "api", "-X", "PATCH", f"repos/{slug}",
+                "-F", "security_and_analysis[secret_scanning][status]=enabled",
+                "-F", "security_and_analysis[secret_scanning_push_protection][status]=enabled",
+            ],
+        ),
+        (
+            "codeql_default_setup",
+            ["gh", "api", "-X", "PATCH", f"repos/{slug}/code-scanning/default-setup", "-f", "state=configured"],
+        ),
+    ]
+    for label, cmd in cmds:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            results[label] = "enabled" if proc.returncode == 0 else f"warning ({proc.stderr.strip()[:120]})"
+        except (OSError, subprocess.SubprocessError) as exc:
+            results[label] = f"warning ({exc})"
+    return results
+
+
 def collect_fleet_status(
     *,
     owner: str = "LegendaryLionMan",
@@ -667,6 +730,7 @@ def collect_fleet_status(
             "discussions": bool(entry.get("hasDiscussionsEnabled")),
             "pages": _gh_endpoint_ok(f"repos/{slug}/pages"),
             "in_work": _gh_in_work_issues(slug),
+            **_gh_security_posture(slug),
         })
 
     return {
@@ -698,14 +762,32 @@ def _gh_in_work_issues(repo_slug: str) -> list[str]:
     return []
 
 
+def _format_security_cell(row: dict[str, Any]) -> str:
+    gate = row.get("security_gate") or "unknown"
+    dep = row.get("dependabot_alerts")
+    cql = row.get("codeql_alerts")
+    sec = row.get("secret_alerts")
+    pp = row.get("push_protection")
+    alerts = []
+    if isinstance(dep, int):
+        alerts.append(f"D:{dep}")
+    if isinstance(cql, int):
+        alerts.append(f"C:{cql}")
+    if isinstance(sec, int):
+        alerts.append(f"S:{sec}")
+    pp_label = "PP:on" if pp is True else ("PP:off" if pp is False else "")
+    extras = ", ".join([x for x in (" ".join(alerts), pp_label) if x])
+    return f"{gate} ({extras})" if extras else gate
+
+
 def format_fleet_markdown(report: dict[str, Any]) -> str:
     """Format a collect_fleet_status() report as a readable Markdown table."""
     latest = report.get("latest_boilerplate_version") or "unknown"
     lines = [
         f"Boilerplate latest release: `v{latest}`",
         "",
-        "| Repository | App Release | Boilerplate | Status vs Latest | `main` Protected | Discussions | Pages | In Work | Notes |",
-        "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :--- | :--- |",
+        "| Repository | App Release | Boilerplate | Status vs Latest | Security Center | `main` Protected | Discussions | Pages | In Work | Notes |",
+        "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :--- | :--- |",
     ]
     for row in report.get("repos") or []:
         notes = []
@@ -715,12 +797,15 @@ def format_fleet_markdown(report: dict[str, Any]) -> str:
             notes.append("needs `project.py adopt`")
         elif row.get("status") == "untracked":
             notes.append("pre-boilerplate")
+        if row.get("security_gate") == "failed":
+            notes.append("Security Scan failed")
         note_str = "; ".join(notes) or "-"
         bp_cell = f"`v{row['boilerplate_version']}` (`{row['boilerplate_revision']}`)" if row["boilerplate_version"] != "-" else "`-`"
         in_work_list = row.get("in_work") or []
         in_work_cell = "; ".join(in_work_list) if in_work_list else "No"
         lines.append(
             f"| `{row['name']}` | `{row['app_release']}` | {bp_cell} | **{row['status']}** | "
+            f"{_format_security_cell(row)} | "
             f"{'Yes' if row['main_protected'] else 'No'} | "
             f"{'Yes' if row['discussions'] else 'No'} | "
             f"{'Yes' if row['pages'] else 'No'} | {in_work_cell} | {note_str} |"

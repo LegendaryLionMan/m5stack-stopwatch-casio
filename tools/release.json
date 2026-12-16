@@ -1,0 +1,50 @@
+{
+  "branch": "main",
+  "tag_prefix": "v",
+  "version_file": {
+    "path": "tools/branding.json",
+    "pattern": "\"version\": \"{version}\""
+  },
+  "files": [
+    {
+      "path": "tools/branding.json",
+      "pattern": "\"label\": \"v{version} · "
+    },
+    {
+      "path": "README.md",
+      "pattern": "releases/tag/v{version}\""
+    },
+    {
+      "path": "README.md",
+      "pattern": "badge/release-v{version}-"
+    },
+    {
+      "path": "README.md",
+      "pattern": "alt=\"Release v{version}\""
+    },
+    {
+      "path": "README.md",
+      "pattern": "**[`v{version}`]"
+    },
+    {
+      "path": "README.md",
+      "pattern": "releases/tag/v{version})"
+    }
+  ],
+  "changelog": {
+    "path": "CHANGELOG.md",
+    "unreleased": "## [Unreleased]",
+    "heading": "## [v{version}] - {date}"
+  },
+  "after_bump": [],
+  "verify": "python -m unittest discover -s \"03. Testing/host\" -p \"test_*.py\" -v",
+  "check_workflows": [
+    "verify.yml"
+  ],
+  "publish": [
+    {
+      "workflow": "release.yml",
+      "ref": "tag"
+    }
+  ]
+}

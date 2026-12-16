@@ -273,6 +273,12 @@ def check(root):
         "tools/lvgl_sdl_flags.py",
         "tools/lvgl_replay.py",
         "tools/security_audit.py",
+        "tools/security_gate.py",
+        "tools/deps_check.py",
+        "tools/deps-policy.json",
+        "tools/auto_release.py",
+        "tools/release.json",
+        "tools/firmware_budget.py",
         "tools/branding.json",
         "tools/render_branding.py",
         "tools/qa_capture.py",
@@ -313,6 +319,7 @@ def check(root):
                 "stopwatch-ui-layout",
                 "stopwatch-sensors-audio",
                 "stopwatch-storage-safemode",
+                "security-and-deps",
             )
             for path in (f".agents/skills/{skill}/SKILL.md", f".github/skills/{skill}/SKILL.md")
         ),
@@ -325,7 +332,11 @@ def check(root):
         ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
         ".github/ISSUE_TEMPLATE/config.yml",
         ".github/workflows/verify.yml",
+        ".github/workflows/auto-release.yml",
         ".github/workflows/release.yml",
+        ".github/workflows/security-scan.yml",
+        ".github/workflows/deps-check.yml",
+        ".github/workflows/dependency-review.yml",
         ".github/workflows/pages.yml",
         ".githooks/pre-push",
         "04. Documentation/GIT-WORKFLOW.md",
@@ -370,6 +381,8 @@ def reset_changelog(checkout, name, revision, boilerplate_version="1.2.0"):
         "",
         "The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), "
         "and this project adheres to [Semantic Versioning](https://semver.org/).",
+        "",
+        "## [Unreleased]",
         "",
         f"## [v0.1.0] - {today}",
         "",
@@ -457,6 +470,7 @@ def sync_github_metadata(
     enable_delete_branch=True,
     enable_discussions=False,
     enable_codeql=False,
+    enable_security=False,
     protect_main=False,
     required_check="merge-ready",
 ):
@@ -482,7 +496,7 @@ def sync_github_metadata(
         cmd.extend(["--add-topic", topic])
 
     protection_payload = build_branch_protection_payload(required_check) if protect_main else None
-    codeql_payload = {"state": "configured", "query_suite": "default"} if enable_codeql else None
+    codeql_payload = {"state": "configured", "query_suite": "default"} if (enable_codeql or enable_security) else None
 
     plan = {
         "repo": repo or "<current>",
@@ -491,7 +505,8 @@ def sync_github_metadata(
         "topics": topics,
         "delete_branch_on_merge": enable_delete_branch,
         "enable_discussions": enable_discussions,
-        "enable_codeql": enable_codeql,
+        "enable_codeql": enable_codeql or enable_security,
+        "enable_security": enable_security,
         "codeql_default_setup": codeql_payload,
         "protect_main": protect_main,
         "branch_protection": protection_payload,
@@ -499,7 +514,7 @@ def sync_github_metadata(
     }
     if not dry_run:
         subprocess.run(cmd, cwd=root, check=True)
-        slug = _resolve_github_slug(Path(root), repo) if (protect_main or enable_codeql) else None
+        slug = _resolve_github_slug(Path(root), repo) if (protect_main or enable_codeql or enable_security) else None
         if protect_main and protection_payload is not None and slug:
             subprocess.run(
                 ["gh", "api", "-X", "PUT", f"repos/{slug}/branches/main/protection", "--input", "-"],
@@ -508,7 +523,9 @@ def sync_github_metadata(
                 text=True,
                 check=True,
             )
-        if enable_codeql and codeql_payload is not None and slug:
+        if enable_security and slug:
+            plan["security_sync"] = boilerplate_upgrade.enable_repo_security(slug)
+        elif enable_codeql and codeql_payload is not None and slug:
             subprocess.run(
                 ["gh", "api", "-X", "PATCH", f"repos/{slug}/code-scanning/default-setup", "--input", "-"],
                 cwd=root,
@@ -1079,6 +1096,7 @@ def verify(native_only, modules, capture_dir=None):
         raise ValueError("Install PlatformIO Core and put pio on PATH.")
     checks = [
         ("security audit", partial(run, [sys.executable, "tools/security_audit.py"])),
+        ("offline security gate", partial(run, [sys.executable, "tools/security_gate.py", "--profile", "stopwatch", "--offline", "--fail-on", "high"])),
         ("verification workflow", partial(run, [sys.executable, "-B", "-m", "unittest", "discover", "-s", HOST_TESTS])),
         ("native timer tests", partial(run, [pio, "test", "-e", "native"])),
         ("native console demo", partial(run, [pio, "run", "-e", "native", "-t", "exec"])),
@@ -1436,6 +1454,7 @@ def main():
     sync_gh.add_argument("--no-delete-branch", action="store_true", help="Do not pass --delete-branch-on-merge.")
     sync_gh.add_argument("--enable-discussions", action="store_true", help="Enable GitHub Discussions on the repository.")
     sync_gh.add_argument("--enable-codeql", action="store_true", help="Enable GitHub CodeQL default code-scanning setup.")
+    sync_gh.add_argument("--enable-security", action="store_true", help="Enable Dependabot alerts, automated fixes, secret scanning, push protection & CodeQL.")
     sync_gh.add_argument(
         "--protect-main",
         action="store_true",
@@ -1579,6 +1598,7 @@ def main():
                 enable_delete_branch=not args.no_delete_branch,
                 enable_discussions=args.enable_discussions,
                 enable_codeql=args.enable_codeql,
+                enable_security=args.enable_security,
                 protect_main=args.protect_main,
                 required_check=args.required_check,
             )

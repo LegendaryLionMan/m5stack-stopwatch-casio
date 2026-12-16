@@ -4,6 +4,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
+    cooldown:
+      default-days: 5
     groups:
       github-actions:
         patterns:
@@ -11,3 +14,13 @@ updates:
     labels:
       - dependencies
       - ci
+  - package-ecosystem: "npm"
+    directory: "/03. Testing/companion"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    cooldown:
+      default-days: 5
+    labels:
+      - dependencies
+      - qa

@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,6 +22,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Versions are bumped only by the release workflow
+        if: >-
+          github.event_name == 'pull_request' &&
+          !(github.event.pull_request.user.login == 'github-actions[bot]' &&
+            startsWith(github.head_ref, 'release/v'))
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_BASE_REF"
+          python tools/auto_release.py guard --base FETCH_HEAD
       - name: Install SDL2, pkg-config, PlatformIO & Pillow
         run: |
           sudo apt-get update
@@ -32,13 +41,15 @@ jobs:
           python tools/project.py check
           python tools/project.py doctor --offline
           python tools/project.py version --offline
-          python -B -m unittest discover -s "03. Testing/host"
+          python tools/security_gate.py --profile stopwatch --offline --fail-on high
+          python -B -m unittest discover -s "03. Testing/host" -p "test_*.py" -v
       - name: Run native SDL2 tests & pixel-exact QA
         run: pwsh -NoProfile -File tools/qa_native.ps1
       - name: Build ESP32-S3 production & bench firmware
         run: |
           cp include/watch_config.h.example include/watch_config.h
           pio run -e m5stack-stopwatch -e m5stack-stopwatch-bench
+          python tools/firmware_budget.py --summary >> "$GITHUB_STEP_SUMMARY"
 
   merge-ready:
     if: ${{ always() }}
