@@ -1,0 +1,119 @@
+name: Security Scan
+
+# Reusable security, credentials, .gitignore & SBOM gate.
+# Called as a blocking job by release.yml before any release artifact is published,
+# and also runs on pull requests, pushes to main, weekly schedules, and manual dispatch.
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        description: "Security gate profile (webapp or stopwatch; auto-detected if empty)"
+        type: string
+        required: false
+        default: ""
+      fail_on:
+        description: "Minimum unwaived severity that blocks (critical, high, medium, low)"
+        type: string
+        required: false
+        default: "high"
+      upload_sbom:
+        description: "Generate and upload CycloneDX 1.5 SBOM artifact"
+        type: boolean
+        required: false
+        default: true
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      fail_on:
+        description: "Minimum unwaived severity that blocks"
+        type: choice
+        options: [critical, high, medium, low]
+        default: high
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-gate:
+    name: security-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install security audit scanners
+        run: |
+          python -m pip install --upgrade pip
+          pip install pip-audit bandit zizmor
+      - name: Install Python package if present (for pip-audit environment fidelity)
+        run: |
+          if [ -f pyproject.toml ]; then
+            pip install --no-deps -e .
+          fi
+      - name: Detect repository profile & threshold
+        id: cfg
+        env:
+          INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_FAIL_ON: ${{ inputs.fail_on }}
+        run: |
+          profile="$INPUT_PROFILE"
+          if [ -z "$profile" ]; then
+            if [ -f platformio.ini ]; then
+              profile="stopwatch"
+            else
+              profile="webapp"
+            fi
+          fi
+          fail_on="${INPUT_FAIL_ON:-high}"
+          echo "profile=$profile" >> "$GITHUB_OUTPUT"
+          echo "fail_on=$fail_on" >> "$GITHUB_OUTPUT"
+      - name: Run blocking security gate, credentials check, .gitignore audit & SBOM export
+        env:
+          PROFILE: ${{ steps.cfg.outputs.profile }}
+          FAIL_ON: ${{ steps.cfg.outputs.fail_on }}
+        run: |
+          mkdir -p .tmp
+          python tools/security_audit.py
+          python tools/security_gate.py \
+            --profile "$PROFILE" \
+            --fail-on "$FAIL_ON" \
+            --out .tmp/SECURITY-REPORT.md \
+            --json-out .tmp/security-report.json \
+            --sbom-out .tmp/sbom.cdx.json
+        continue-on-error: false
+      - name: Publish Security Gate summary
+        if: always() && hashFiles('.tmp/SECURITY-REPORT.md') != ''
+        run: cat .tmp/SECURITY-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload security report artifact
+        if: always() && hashFiles('.tmp/SECURITY-REPORT.md') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-report
+          path: |
+            .tmp/SECURITY-REPORT.md
+            .tmp/security-report.json
+          retention-days: 30
+      - name: Upload CycloneDX SBOM artifact
+        if: always() && inputs.upload_sbom != false && hashFiles('.tmp/sbom.cdx.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: sbom
+          path: .tmp/sbom.cdx.json
+          retention-days: 90

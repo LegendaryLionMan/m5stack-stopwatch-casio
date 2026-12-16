@@ -416,23 +416,26 @@ def _render_with_chromium_cli(
 ) -> None:
     check_owner_card = __import__("check_owner_card")
     chrome = check_owner_card.browser_path()
-    with tempfile.TemporaryDirectory(prefix="stopwatch-banner-") as temp:
+    with tempfile.TemporaryDirectory(prefix="stopwatch-banner-", ignore_cleanup_errors=True) as temp:
         directory = Path(temp)
         page_file = directory / "banner.html"
         page_file.write_text(html_content, encoding="utf-8")
+        cmd = [
+            chrome,
+            "--headless",
+            "--disable-gpu",
+            "--disable-background-networking",
+            f"--user-data-dir={directory / 'profile'}",
+            f"--window-size={width},{height}",
+            f"--force-device-scale-factor={scale}",
+            "--hide-scrollbars",
+            f"--screenshot={out_path}",
+            page_file.as_uri(),
+        ]
+        if sys.platform.startswith("linux"):
+            cmd[1:1] = ["--no-sandbox", "--disable-dev-shm-usage"]
         subprocess.run(
-            [
-                chrome,
-                "--headless",
-                "--disable-gpu",
-                "--disable-background-networking",
-                f"--user-data-dir={directory / 'profile'}",
-                f"--window-size={width},{height}",
-                f"--force-device-scale-factor={scale}",
-                "--hide-scrollbars",
-                f"--screenshot={out_path}",
-                page_file.as_uri(),
-            ],
+            cmd,
             check=True,
             capture_output=True,
             timeout=45,

@@ -1,0 +1,92 @@
+name: Dependency Check
+
+# Weekly opt-in dependency health & license report.
+# Default is report-only ("auto_pr": false in tools/deps-policy.json) so dormant repos
+# are never flooded with PRs. To opt in: set "auto_pr": true in tools/deps-policy.json,
+# set repository variable DEPS_AUTO_PR=true, or run manually with open_pr=true.
+
+on:
+  schedule:
+    - cron: "30 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      open_pr:
+        description: "Open/update grouped PR for safe non-major updates past cooldown"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: deps-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Detect repository profile
+        id: cfg
+        run: |
+          if [ -f platformio.ini ]; then
+            echo "profile=stopwatch" >> "$GITHUB_OUTPUT"
+          else
+            echo "profile=webapp" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Evaluate dependency health & licenses
+        id: deps
+        env:
+          PROFILE: ${{ steps.cfg.outputs.profile }}
+          INPUT_OPEN_PR: ${{ inputs.open_pr == true && 'true' || 'false' }}
+          VARS_DEPS_AUTO_PR: ${{ vars.DEPS_AUTO_PR }}
+        run: |
+          mkdir -p .tmp
+          python tools/deps_check.py --profile "$PROFILE" --markdown --json-out .tmp/deps-report.json > .tmp/DEPS-REPORT.md
+          cat .tmp/DEPS-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          echo "open_pr=$(python tools/deps_check.py --should-open-pr)" >> "$GITHUB_OUTPUT"
+          echo "updates=$(python -c "import json; print(json.load(open('.tmp/deps-report.json'))['updates_available'])")" >> "$GITHUB_OUTPUT"
+          echo "safe=$(python -c "import json; print(len(json.load(open('.tmp/deps-report.json'))['safe_candidates']))")" >> "$GITHUB_OUTPUT"
+      - name: Update rolling Dependency Health issue
+        if: steps.deps.outputs.updates != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create dependencies --color 0366d6 --description "Dependency health reports" 2>/dev/null || true
+          num="$(gh issue list --state open --label dependencies --search "Dependency Health Report in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --body-file .tmp/DEPS-REPORT.md
+          else
+            gh issue create --title "Dependency Health Report" --label dependencies --body-file .tmp/DEPS-REPORT.md
+          fi
+      - name: Open/update grouped safe dependency PR (opt-in only)
+        if: steps.deps.outputs.open_pr == 'true' && steps.deps.outputs.safe != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROFILE: ${{ steps.cfg.outputs.profile }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          branch="chore/deps-update"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          python tools/deps_check.py --profile "$PROFILE" --apply-safe-updates
+          rm -rf .tmp
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No safe pinned-version edits applicable automatically; see report issue."
+            exit 0
+          fi
+          git add -A
+          git commit -m "chore(deps): apply safe dependency updates"
+          git push --force origin "$branch"
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create --base "$BASE" --head "$branch" --title "chore(deps): safe dependency updates" \
+              --label dependencies --body "Automated grouped non-major dependency updates past policy cooldown."
+          fi

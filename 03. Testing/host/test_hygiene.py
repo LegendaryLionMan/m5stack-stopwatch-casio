@@ -19,6 +19,7 @@ ALLOWED_ROOT_FILES = {
     ".editorconfig",
     ".gitattributes",
     ".gitignore",
+    ".security-ignore.json",
     "AGENTS.md",
     "CHANGELOG.md",
     "CLAUDE.md",

@@ -1,56 +1,182 @@
 name: Firmware Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and upload (defaults to ref_name)"
+        description: "Existing release tag vX.Y.Z (leave empty when run on the tag itself)"
         required: false
         default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
+  verify-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: Resolve the release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            echo "::error::Run this workflow on a release tag, or pass the tag input. A branch ($REF_NAME) is never released."
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a release tag (vMAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+      - name: Pin the commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check version fields against tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python tools/auto_release.py check-tag "$TAG"
+      - name: Run host tests & offline security gate on tagged commit
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python -m unittest discover -s "03. Testing/host" -p "test_*.py" -v
+          python tools/security_gate.py --profile stopwatch --offline --fail-on high
+          mkdir -p .tmp
+          python tools/auto_release.py notes "$TAG" > .tmp/notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: .tmp/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  security-gate:
+    needs: verify-tag
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      profile: stopwatch
+      fail_on: high
+      upload_sbom: true
+
   package-firmware:
+    needs: [verify-tag, security-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Resolve and validate release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ] && [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid or missing release tag '$TAG'."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+      - name: Verify commit matches verify-tag
+        env:
+          EXPECTED_SHA: ${{ needs.verify-tag.outputs.sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::Tag commit moved from $EXPECTED_SHA to $actual."
+            exit 1
+          fi
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: python -m pip install platformio==6.2.0
-      - name: Security audit, layout & offline doctor
-        run: |
-          python tools/security_audit.py
-          python tools/project.py check
-          python tools/project.py doctor --offline
       - name: Build and package ESP32-S3 firmware
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
           cp include/watch_config.h.example include/watch_config.h
           python tools/release_package.py --version "$TAG" --env m5stack-stopwatch --out .tmp/release-dist
+          python tools/firmware_budget.py --dist-dir .tmp/release-dist --summary >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: casio-firmware-release
           path: .tmp/release-dist
-      - name: Attach firmware artifacts to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [verify-tag, security-gate, package-firmware]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: casio-firmware-release
+          path: .tmp/release-dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: .tmp
+      - uses: actions/download-artifact@v8
+        with:
+          name: security-report
+          path: .tmp/release-security
+      - uses: actions/download-artifact@v8
+        with:
+          name: sbom
+          path: .tmp/release-sbom
+      - name: Attest firmware build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ".tmp/release-dist/*.bin"
+      - name: Attach firmware, security report & SBOM to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify-tag.outputs.tag }}
+          SHA: ${{ needs.verify-tag.outputs.sha }}
         run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
+          now="$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)"
+          if [ "$now" != "$SHA" ]; then
+            echo "::error::$TAG moved from $SHA to $now while this run verified it; run the workflow again."
+            exit 1
+          fi
+          cp .tmp/release-security/SECURITY-REPORT.md ".tmp/release-dist/SECURITY-REPORT-$TAG.md"
+          cp .tmp/release-sbom/sbom.cdx.json ".tmp/release-dist/sbom-$TAG.cdx.json"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" .tmp/release-dist/* --clobber
           else
-            gh release create "$TAG" .tmp/release-dist/* --title "$TAG" --generate-notes
+            gh release create "$TAG" .tmp/release-dist/* --title "$TAG" --notes-file .tmp/notes.md --verify-tag
           fi
+          gh workflow run pages.yml --ref main || true

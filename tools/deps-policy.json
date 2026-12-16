@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "auto_pr": false,
+  "cooldown_days": 5,
+  "schedule": "weekly",
+  "disallowed_licenses": [
+    "GPL-3.0-only",
+    "AGPL-3.0-only",
+    "SSPL-1.0"
+  ],
+  "ignore_packages": []
+}

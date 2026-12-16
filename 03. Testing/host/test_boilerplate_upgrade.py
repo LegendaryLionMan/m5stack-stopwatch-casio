@@ -209,6 +209,12 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/bench_hw.py",
                 "tools/build_pages_hub.py",
                 "tools/release_package.py",
+                "tools/security_gate.py",
+                "tools/deps_check.py",
+                "tools/deps-policy.json",
+                "tools/auto_release.py",
+                "tools/release.json",
+                "tools/firmware_budget.py",
                 "README.md",
                 "04. Documentation/header-banner.png",
                 "04. Documentation/USER_MANUAL.md",
@@ -217,9 +223,14 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "04. Documentation/HARDWARE-PLAYBOOK.md",
                 "04. Documentation/STACK-REFERENCE.md",
                 ".gitattributes",
+                ".gitignore",
                 ".github/release.yml",
                 ".github/dependabot.yml",
                 ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
+                ".github/workflows/auto-release.yml",
+                ".github/workflows/dependency-review.yml",
+                ".github/workflows/deps-check.yml",
+                ".github/workflows/security-scan.yml",
                 ".github/workflows/release.yml",
                 ".github/workflows/pages.yml",
                 "03. Testing/host/test_hygiene.py",
@@ -240,6 +251,7 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "stopwatch-ui-layout",
                 "stopwatch-sensors-audio",
                 "stopwatch-storage-safemode",
+                "security-and-deps",
             ):
                 for root_dir in (".agents/skills", ".github/skills"):
                     dst = checkout / root_dir / skill / "SKILL.md"
@@ -361,16 +373,27 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/project.py",
                 "tools/boilerplate_upgrade.py",
                 "tools/build_pages_hub.py",
+                "tools/security_gate.py",
+                "tools/deps_check.py",
+                "tools/deps-policy.json",
+                "tools/auto_release.py",
+                "tools/release.json",
+                "tools/firmware_budget.py",
                 "04. Documentation/STACK-REFERENCE.md",
                 ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
+                ".github/workflows/auto-release.yml",
+                ".github/workflows/security-scan.yml",
+                ".github/workflows/deps-check.yml",
+                ".github/workflows/dependency-review.yml",
             ):
                 dst = checkout / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / rel, dst)
             for root_dir in (".agents/skills", ".github/skills"):
-                dst = checkout / root_dir / "boilerplate-contribute" / "SKILL.md"
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / root_dir / "boilerplate-contribute" / "SKILL.md", dst)
+                for skill in ("boilerplate-contribute", "security-and-deps"):
+                    dst = checkout / root_dir / skill / "SKILL.md"
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / root_dir / skill / "SKILL.md", dst)
             loaded = project.check(checkout)
             self.assertTrue(project.uses_project_verification(loaded))
             with mock.patch.object(project.subprocess, "run") as run_mock:
@@ -524,16 +547,27 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/project.py",
                 "tools/boilerplate_upgrade.py",
                 "tools/build_pages_hub.py",
+                "tools/security_gate.py",
+                "tools/deps_check.py",
+                "tools/deps-policy.json",
+                "tools/auto_release.py",
+                "tools/release.json",
+                "tools/firmware_budget.py",
                 "04. Documentation/STACK-REFERENCE.md",
                 ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
+                ".github/workflows/auto-release.yml",
+                ".github/workflows/security-scan.yml",
+                ".github/workflows/deps-check.yml",
+                ".github/workflows/dependency-review.yml",
             ):
                 dst = checkout / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / rel, dst)
             for root_dir in (".agents/skills", ".github/skills"):
-                dst = checkout / root_dir / "boilerplate-contribute" / "SKILL.md"
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / root_dir / "boilerplate-contribute" / "SKILL.md", dst)
+                for skill in ("boilerplate-contribute", "security-and-deps"):
+                    dst = checkout / root_dir / skill / "SKILL.md"
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / root_dir / skill / "SKILL.md", dst)
             loaded = project.check(checkout)
             self.assertIsNone(loaded["companion_index"])
 
