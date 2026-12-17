@@ -18,6 +18,27 @@ import time
 from typing import Any
 
 
+_SECRET_PATTERNS = (
+    (re.compile(r"(?im)^(\s*WPA2\s*:\s*)(.+)$"), r"\1[REDACTED]"),
+    (re.compile(r"(?im)^(\s*Setup\s*key\s*:\s*)(.+)$"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(X-Setup-Key\s*[:=]\s*)([A-Za-z0-9._-]+)"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(Authorization\s*:\s*Bearer\s+)([^\s,;]+)"), r"\1[REDACTED]"),
+    (re.compile(r'(?i)("(?:setup_?[Kk]ey|wpa2|passphrase|password)"\s*:\s*")([^"]*)(")'), r"\1[REDACTED]\3"),
+)
+
+
+def redact_serial_line(line: str) -> str:
+    """Scrub hotspot WPA2/setup credentials immediately on read before buffering or output."""
+    redacted = line
+    for pattern, repl in _SECRET_PATTERNS:
+        redacted = pattern.sub(repl, redacted)
+    return redacted
+
+
+def _decode_serial_line(raw: bytes) -> str:
+    return redact_serial_line(raw.decode("utf-8", "replace").rstrip())
+
+
 def resolve_esptool() -> list[str]:
     candidates: list[Path] = []
     env_core = os.environ.get("PLATFORMIO_CORE_DIR", "").strip()
@@ -101,13 +122,22 @@ def open_reopened_port(serial_mod: Any, port: str, baud: int, *, timeout_s: floa
     raise RuntimeError(f"Timed out waiting for {port} to re-enumerate: {last_error}")
 
 
-def open_port(port: str, baud: int = 115200, *, do_reset: bool = True):
-    try:
-        import serial  # type: ignore[import-not-found]
-    except ImportError as error:
-        raise RuntimeError("Install pyserial (`pip install pyserial`) to communicate over USB COM ports.") from error
+def open_port(
+    port: str,
+    baud: int = 115200,
+    *,
+    do_reset: bool = True,
+    startup_lines: list[str] | None = None,
+    serial_mod: Any = None,
+):
+    if serial_mod is None:
+        try:
+            import serial  # type: ignore[import-not-found]
+            serial_mod = serial
+        except ImportError as error:
+            raise RuntimeError("Install pyserial (`pip install pyserial`) to communicate over USB COM ports.") from error
 
-    ser = serial.Serial(None, baud, timeout=0.25, dsrdtr=False, rtscts=False)
+    ser = serial_mod.Serial(None, baud, timeout=0.25, dsrdtr=False, rtscts=False)
     ser.port = port
     ser.dtr = False
     ser.rts = False
@@ -124,7 +154,9 @@ def open_port(port: str, baud: int = 115200, *, do_reset: bool = True):
             raw = ser.readline()
             if not raw:
                 continue
-            txt = raw.decode("utf-8", "replace").rstrip()
+            txt = _decode_serial_line(raw)
+            if txt and startup_lines is not None:
+                startup_lines.append(txt)
             if "waiting for download" in txt:
                 saw_download = True
                 break
@@ -145,11 +177,11 @@ def open_port(port: str, baud: int = 115200, *, do_reset: bool = True):
                 text=True,
                 check=False,
             )
-            detail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            detail = redact_serial_line(((proc.stdout or "") + "\n" + (proc.stderr or "")).strip())
             # Windows USB-Serial/JTAG disconnects mid-close right after watchdog reset fires.
             if proc.returncode != 0 and "Hard resetting with a watchdog" not in detail:
                 raise RuntimeError(f"Failed to kick ESP32-S3 out of download mode on {port}: {detail}")
-            ser = open_reopened_port(serial, port, baud)
+            ser = open_reopened_port(serial_mod, port, baud)
     return ser
 
 
@@ -160,11 +192,25 @@ def collect_serial(
     duration_s: float = 4.0,
     do_reset: bool = True,
     command: str | None = None,
+    serial_mod: Any = None,
 ) -> dict[str, Any]:
-    ser = open_port(port, baud, do_reset=do_reset)
     lines: list[str] = []
+    ser = open_port(port, baud, do_reset=do_reset, startup_lines=lines, serial_mod=serial_mod)
     bench_metrics: dict[str, Any] = {}
     json_replies: list[Any] = []
+    expected_id: Any = None
+    if command:
+        payload = command if command.startswith("SW1 ") else f"SW1 {command}"
+        try:
+            cmd_obj = json.loads(payload[4:])
+            if isinstance(cmd_obj, dict) and "id" in cmd_obj:
+                expected_id = cmd_obj["id"]
+        except json.JSONDecodeError as error:
+            ser.close()
+            raise RuntimeError(f"Invalid --cmd JSON payload: {error}") from error
+
+    correlated_reply: dict[str, Any] | None = None
+    malformed_sw1 = False
     try:
         if command:
             payload = command if command.startswith("SW1 ") else f"SW1 {command}"
@@ -174,15 +220,23 @@ def collect_serial(
             raw = ser.readline()
             if not raw:
                 continue
-            txt = raw.decode("utf-8", "replace").rstrip()
+            txt = _decode_serial_line(raw)
             if not txt:
                 continue
             lines.append(txt)
             if txt.startswith("SW1 "):
                 try:
-                    json_replies.append(json.loads(txt[4:]))
+                    parsed = json.loads(txt[4:])
+                    if isinstance(parsed, dict):
+                        json_replies.append(parsed)
+                        if command and (expected_id is None or parsed.get("id") == expected_id):
+                            correlated_reply = parsed
+                            if parsed.get("ok") is True:
+                                break
+                    else:
+                        malformed_sw1 = True
                 except json.JSONDecodeError:
-                    pass
+                    malformed_sw1 = True
             if txt.startswith("BENCH "):
                 try:
                     bench_metrics.update(json.loads(txt[6:]))
@@ -190,6 +244,15 @@ def collect_serial(
                     pass
     finally:
         ser.close()
+
+    if command:
+        if correlated_reply is None:
+            reason = "malformed SW1 JSON" if malformed_sw1 else "timed out without correlated SW1 reply"
+            raise RuntimeError(f"SW1 command check failed ({reason}) for id={expected_id!r}.")
+        if correlated_reply.get("ok") is not True:
+            err_msg = correlated_reply.get("error") or "command returned ok=false"
+            raise RuntimeError(f"SW1 command rejected (id={expected_id!r}): {redact_serial_line(str(err_msg))}")
+
     return {
         "port": port,
         "baud": baud,

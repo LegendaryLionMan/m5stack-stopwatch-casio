@@ -1,0 +1,31 @@
+# StopWatch Visual & Diagram Guide (`TPL-013`)
+
+Choose the simplest visual format that removes ambiguity without adding maintenance drift or online dependencies.
+
+---
+
+## 1. Visual Format Selection
+
+| Need | Preferred Format | Where Source Lives | Required Text Equivalent |
+| :--- | :--- | :--- | :--- |
+| **Compare options, pins, or states** | Markdown table | Directly in the owning `.md` file | Table cells already serve as text. |
+| **Explain branching decisions or flows** | Mermaid `flowchart` / `sequenceDiagram` | Inline fenced `mermaid` block in owning `.md` | Numbered steps or decision table beside the diagram naming every branch outcome. |
+| **Show physical controls & bezel geometry** | Annotated inline `<svg>` | `quick-reference.html` / owning HTML | Explicit `aria-label` / `<title>`, `<figcaption>`, and control list. |
+| **Help owners pick a firmware offline** | Self-contained offline HTML + static fallback table | `04. Documentation/firmware-selector.html` | Static comparison table visible even when scripts are unavailable. |
+
+---
+
+## 2. Diagram & Interactive UI Standards
+
+1. **One maintained source per topic.** Keep each diagram in its primary guide (for example, install vs. update flow in [`05. Go-Live/RELEASE.md`](../05.%20Go-Live/RELEASE.md), bring-up recovery in [`DEVELOPMENT.md`](DEVELOPMENT.md)) and link to it elsewhere.
+2. **Explicit branch outcomes.** Label every decision edge (`Yes` / `No`, `Pass` / `Fail`) and end every failure path with a concrete recovery step or **Stop** state.
+3. **Zero external dependencies for offline HTML.** `quick-reference.html`, `companion/index.html`, and `04. Documentation/firmware-selector.html` must load with **0 external HTTP(S) asset requests**.
+4. **Never combine selection with flashing.** The offline firmware selector informs the owner only; it must never open Web Serial or initiate flash writes.
+5. **Cross-device & accessibility gates.** Verify `360`, `390`, `768`, `1024`, and `1440 px` viewports for:
+   - `0 px` horizontal overflow;
+   - `>= 44×44 px` interactive tap targets;
+   - keyboard navigation with visible `:focus-visible` outlines;
+   - readable light/dark contrast, safe-area insets, and `@media (prefers-reduced-motion: reduce)`;
+   - strictly one-page print layout on `quick-reference.html` (`tools/check_owner_card.py`).
+
+Every `<img>`, `<svg>`, and Mermaid diagram is verified automatically for accessible text equivalents by `tools/check_documentation.py`.

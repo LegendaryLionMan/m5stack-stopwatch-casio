@@ -277,16 +277,35 @@ def tag_exists(tag: str) -> bool:
     return found.returncode == 0
 
 
+def pending_release_info(repo: str, cfg: dict) -> tuple[str | None, str | None]:
+    """Return ``(version, commit_sha)`` of the newest untagged release merge since the last release tag."""
+    tags = _run("git", "tag", "--merged", "HEAD", "--list", f"{cfg['tag_prefix']}*").splitlines()
+    current = read_version(cfg)
+    last_tag = last_release_tag(tags, current, cfg["tag_prefix"])
+    if last_tag:
+        shas = _run("git", "rev-list", "--first-parent", f"{last_tag}..HEAD").split()
+    else:
+        limit = int(cfg.get("first_release_scan", DEFAULTS["first_release_scan"]))
+        shas = _run("git", "rev-list", "--first-parent", f"--max-count={min(limit, 50)}", "HEAD").split()
+
+    for sha in shas:
+        version = release_version_of(_pulls_of(repo, sha, cfg["branch"]))
+        if version is None:
+            continue
+        tagged = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", f"refs/tags/{cfg['tag_prefix']}{version}"],
+            cwd=REPO_ROOT, capture_output=True, text=True,
+        )
+        if tagged.returncode != 0:
+            return version, sha
+        return None, None
+    return None, None
+
+
 def pending_release(repo: str, cfg: dict) -> str | None:
-    """Version of a release merge on HEAD that has no tag yet (a run interrupted after the merge)."""
-    version = release_version_of(_pulls_of(repo, "HEAD", cfg["branch"]))
-    if version is None:
-        return None
-    tagged = subprocess.run(
-        ["git", "rev-parse", "-q", "--verify", f"refs/tags/{cfg['tag_prefix']}{version}"],
-        cwd=REPO_ROOT, capture_output=True, text=True,
-    )
-    return None if tagged.returncode == 0 else version
+    """Version of an untagged release merge reachable on the default branch."""
+    version, _sha = pending_release_info(repo, cfg)
+    return version
 
 
 # --------------------------------------------------------------------------- commands
@@ -295,10 +314,18 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     old = read_version(cfg)
     tag, prs = merged_prs_since_last_tag(args.repo, cfg, old)
     bump = decide_bump(len(prs), args.bump, cfg["minor_threshold"])
-    pending = pending_release(args.repo, cfg)
+    pending, pending_commit = pending_release_info(args.repo, cfg)
     if pending:
         bump = None  # finish the interrupted release (tag + publish) before starting a new one
-    plan = {"last_tag": tag, "prs": prs, "bump": bump, "from": old, "pending_tag": pending, "version": None}
+    plan = {
+        "last_tag": tag,
+        "prs": prs,
+        "bump": bump,
+        "from": old,
+        "pending_tag": pending,
+        "pending_commit": pending_commit,
+        "version": None,
+    }
     if bump is not None:
         new = next_version(old, bump)
         if tag_exists(f"{cfg['tag_prefix']}{new}"):
@@ -349,6 +376,40 @@ def _github_event() -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def is_template_bootstrap_pr(base_ref: str, root: Path, base_ver: str, head_ver: str) -> bool:
+    """True only when initializing a cloned template (kind: template -> project) cleanly at 0.1.0."""
+    if head_ver != "0.1.0" or base_ver == "0.1.0":
+        return False
+    status_path = root / "project-status.json"
+    if not status_path.is_file():
+        return False
+    try:
+        base_raw = subprocess.check_output(
+            ["git", "show", f"{base_ref}:project-status.json"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        base_status = json.loads(base_raw)
+        head_status = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(base_status, dict) or not isinstance(head_status, dict):
+        return False
+    if base_status.get("kind") != "template" or head_status.get("kind") != "project":
+        return False
+    head_name = str(head_status.get("name") or "").strip()
+    base_name = str(base_status.get("name") or "").strip()
+    if not head_name or head_name == base_name:
+        return False
+    bp = head_status.get("boilerplate")
+    if isinstance(bp, list):
+        bp = bp[0] if bp else None
+    if not isinstance(bp, dict) or not str(bp.get("repo") or "").strip():
+        return False
+    return True
+
+
 def cmd_guard(args: argparse.Namespace) -> int:
     cfg = load_config()
     path = cfg["version_file"]["path"]
@@ -356,6 +417,9 @@ def cmd_guard(args: argparse.Namespace) -> int:
     base, head = read_version(cfg, text=base_text), read_version(cfg)
     if base != head and release_pr_of(_github_event(), cfg, base, head):
         print(f"Release pull request: version {base} -> {head} by the release workflow.")
+        return 0
+    if base != head and is_template_bootstrap_pr(args.base, REPO_ROOT, base, head):
+        print(f"Template bootstrap pull request: initialized new project at v{head} from boilerplate v{base}.")
         return 0
     if base != head:
         print(

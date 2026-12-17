@@ -76,7 +76,17 @@ jobs:
           branch="chore/deps-update"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
+          old_sha=""
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git fetch origin "$branch"
+            old_sha="$(git rev-parse "origin/$branch")"
+            last_author="$(git log -1 --format=%ae "$old_sha")"
+            if [ "$last_author" != "41898282+github-actions[bot]@users.noreply.github.com" ]; then
+              echo "::warning::Branch $branch has non-automation commits ($last_author); skipping update to avoid overwriting human edits." >&2
+              exit 0
+            fi
+          fi
+          git checkout -B "$branch"
           python tools/deps_check.py --profile "$PROFILE" --apply-safe-updates
           rm -rf .tmp
           if [ -z "$(git status --porcelain)" ]; then
@@ -85,8 +95,12 @@ jobs:
           fi
           git add -A
           git commit -m "chore(deps): apply safe dependency updates"
-          git push --force origin "$branch"
-          if ! gh pr view "$branch" >/dev/null 2>&1; then
-            gh pr create --base "$BASE" --head "$branch" --title "chore(deps): safe dependency updates" \
+          if [ -n "$old_sha" ]; then
+            git push --force-with-lease="$branch:$old_sha" origin "$branch"
+          else
+            git push origin "$branch"
+          fi
+          if ! gh pr view "$branch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "chore(deps): safe dependency updates" \
               --label dependencies --body "Automated grouped non-major dependency updates past policy cooldown."
           fi

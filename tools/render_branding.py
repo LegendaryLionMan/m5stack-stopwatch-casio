@@ -35,7 +35,7 @@ def default_branding_config() -> dict[str, Any]:
         "title_gold": "BOILERPLATE",
         "subtitle": "Starter Firmware, LVGL 9.6 Preview & Offline Setup Companion",
         "description": (
-            "Portable C++20 timer core, M5GFX + LVGL 9.6 468×468 AMOLED dial, "
+            "Portable GNU++17 timer core, M5GFX + LVGL 9.6 468×468 AMOLED dial, "
             "power telemetry, Web Serial & hotspot companion, and tidy multi-agent CI."
         ),
         "pills": [
@@ -49,7 +49,7 @@ def default_branding_config() -> dict[str, Any]:
             "heading": "STOPWATCH",
             "time": "00:12.4",
             "status": "RUNNING",
-            "primary_btn": "A  Start",
+            "primary_btn": "A  Pause",
             "secondary_btn": "B  Reset",
         },
     }

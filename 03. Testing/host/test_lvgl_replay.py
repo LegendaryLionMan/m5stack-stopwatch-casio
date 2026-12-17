@@ -1,9 +1,12 @@
+import json
 import math
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -92,3 +95,40 @@ class LvglReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 lvgl_replay.write_png(Path(tmp) / "bad.png", b"\x00\x00")
+
+    def test_compile_json_trace_and_double_replay_determinism(self):
+        compiled = lvgl_replay.compile_json_trace({
+            "version": 1,
+            "events": [
+                {"op": "DOWN", "t": 100, "x": 160, "y": 336},
+                {"op": "MOVE", "t": 200, "x": 10, "y": 10},
+                {"op": "UP", "t": 250, "x": 10, "y": 10},
+                {"op": "KEY_A", "t": 300},
+                {"op": "CAPTURE", "t": 500, "name": "drag"},
+            ],
+        })
+        self.assertIn("SWTRACE 1", compiled)
+        self.assertIn("MOVE 200 10 10", compiled)
+        with self.assertRaisesRegex(ValueError, "Unsupported trace version"):
+            lvgl_replay.compile_json_trace({"version": 99, "events": []})
+
+        frame = self._build_test_frame()
+        mismatch = False
+        def fake_subproc(cmd, **_kw):
+            out = Path(cmd[3])
+            run_id = out.name
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "extended.rgb565").write_bytes(frame)
+            val = "999" if (mismatch and run_id == "second") else "240"
+            (out / "trace_result.txt").write_text(f"version=1\nrunning=1\nelapsed_ms={val}\ntoggles=3\nresets=1\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_json = Path(tmp) / "t.json"
+            trace_json.write_text(json.dumps({"version": 1, "events": [{"op": "STEP", "t": 100}, {"op": "CAPTURE", "t": 100, "name": "extended"}]}), encoding="utf-8")
+            with mock.patch.object(lvgl_replay.subprocess, "run", side_effect=fake_subproc):
+                res = lvgl_replay.run_trace_file(Path("dummy.exe"), trace_json, Path(tmp) / "out")
+                self.assertEqual(res["summary"]["toggles"], 3)
+                mismatch = True
+                with self.assertRaisesRegex(ValueError, "Non-deterministic"):
+                    lvgl_replay.run_trace_file(Path("dummy.exe"), trace_json, Path(tmp) / "out2")

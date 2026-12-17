@@ -36,6 +36,16 @@ Single curated portal for official documentation, exact C152 pin/bus mappings, L
 
 ### Internal I²C Bus (`SDA = GPIO 47`, `SCL = GPIO 48`) Address Map
 
+```mermaid
+flowchart LR
+  Boot["Reset / Cold Boot"] --> I2C["m5::In_I2C begin (GPIO 47/48)"]
+  I2C --> Exp["M5IOE1 (0x4F): Set G4=touch rst, G5=OLED rst, G8=OLED en HIGH"]
+  Exp --> M5["M5.begin() -> Probe M5PM1 (0x6E), CO5300 AMOLED, CST820B, BMI270, ES8311, RX8130CE"]
+  M5 --> Ready["Emit StopWatch ready (panel width/height & PSRAM)"]
+```
+
+**Boot sequence summary:** Start internal `I²C` (`GPIO 47`/`48`), assert `M5IOE1` (`0x4F`) outputs `G4`, `G5`, and `G8` HIGH before calling `M5.begin()`, then initialize peripherals and print `StopWatch ready` with detected geometry and PSRAM.
+
 | 7-bit Address | Device | Role |
 | :--- | :--- | :--- |
 | **`0x18`** | `ES8311` | Ultra-low-power mono audio codec (DAC speaker + ADC MEMS mic). |
@@ -44,14 +54,16 @@ Single curated portal for official documentation, exact C152 pin/bus mappings, L
 | **`0x68`** | `BMI270` | 6-axis IMU (accelerometer/gyro, hardware step counter, raise-to-wake, any-motion interrupt). |
 | **`0x6E`** | `M5PM1` | Multi-level PMIC (charging, VBUS/VBAT ADC, independent non-cascaded power rails). |
 
-### M5PM1 Non-Cascaded Power States (`450 mAh` Battery)
+### M5PM1 Non-Cascaded Power States (`450 mAh` Battery, `m5stack/M5StopWatch-PowerDemo`)
 
-| Level | State | Measured Current (`PowerDemo`) | Active Rails & Wake Sources |
+> **Starter vs. PowerDemo scope:** The starter `m5stack-stopwatch` / `power` firmware remains active (`45.69 mA` @ 3.7 V in PowerDemo normal 1 Hz AMOLED mode) and does **not** automatically enter deep/light sleep or `L0`/`L1` standby; the rails and sleep transitions below are hardware capabilities documented for derived apps.
+
+| Level | State | Measured Current (`PowerDemo` @ 3.7 V / 4.2 V) | Active Rails & Wake Sources |
 | :--- | :--- | :--- | :--- |
-| **`L0`** | Shutdown / Off | `~8.89 µA` | Only `M5PM1` core powered; physical power-button wake. |
-| **`L1`** | Ultra-Low Standby | `~20.49 µA` | `LDO3V3_EN_PP` powers **only** `RX8130CE` + `BMI270`; wakes via RTC alarm or IMU any-motion interrupt. |
-| **`L2`** | ESP32-S3 Light Sleep | Sub-mA | RAM preserved; `GPIO 1`/`GPIO 2` (`BtnB`/`BtnA`), timer, or `TP_INT` wake (**never** enter while USB VBUS is attached). |
-| **`L3A`** | Active Idle / Working | Active | ESP32-S3 at `80 MHz` floor (`240 MHz` boost for transitions); unused peripheral switches powered off via `M5PM1`/`M5IOE1`. |
+| **`L0`** | Shutdown / Off | `8.89 µA` / `9.08 µA` | `M5PM1` `L0` shutdown with `RX8130CE` backup domain powered; physical button wake. |
+| **`L1`** | Standby (`BMI270` + `RX8130`) | `20.49 µA` / `20.67 µA` *(any-motion off)*<br>`37.56 µA` *(LP any-motion)* · `670.94 µA` *(full IMU)* | `M5PM1` `L1` standby powers `BMI270` + `RX8130CE`; wakes via RTC alarm/timer (`20.44 µA`) or IMU any-motion interrupt. |
+| **`L2`** | ESP32-S3 Deep Sleep | `90.06 µA` / `51.65 µA` *(BMI270 suspended)*<br>`73.91 µA` *(LP IMU)* · `57.06 µA` *(RTC alarm)* | `ESP32-S3` in **Deep Sleep** with `M5PM1` `L2` configuration + I²C idle sleep; GPIO/RTC/IMU wake. *(Light Sleep with RAM retention is a higher-current ESP32 sleep mode — never enter while USB VBUS is attached.)* |
+| **Active** | Normal / Display Load | `45.69 mA` *(50% AMOLED, 1 Hz)*<br>`154.45 mA` *(100% static white frame)* | `ESP32-S3` running at `80–240 MHz`; turn off unused peripheral load switches via `M5PM1`/`M5IOE1`. |
 
 ### `16 MB` Flash Partition Layout (`default_16MB.csv`)
 
@@ -68,8 +80,10 @@ Single curated portal for official documentation, exact C152 pin/bus mappings, L
 ## 3. Maximizing Each Software Layer
 
 ### A. LVGL `9.6.0` Capabilities ([`lvgl.io/docs/open`](https://lvgl.io/docs/open))
+> **Starter vs. Optional Playbook Patterns:** The starter `m5stack-stopwatch-lvgl` firmware uses single PSRAM partial buffer + blocking `M5.Display.pushImage()` in `display_esp32.cpp` without `LV_EVENT_INVALIDATE_AREA` or OTA rollback/Safe Mode/sleep hooks active out of the box. Adopt the advanced patterns below when scaling derived apps.
+
 1. **Global CO5300 Alignment via `LV_EVENT_INVALIDATE_AREA`**: Register a rounder event callback on `lv_display_t` (`x1 &= ~1`, `y1 &= ~1`, `x2 |= 1`, `y2 |= 1`, clamped to screen bounds) instead of hand-rounding every widget invalidation call.
-2. **Dual PSRAM Partial Buffers + DMA**: Pass two `468 × 48` `RGB565` OPI PSRAM buffers (`lv_display_set_buffers(..., buf_a, buf_b, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL)`) so LVGL rasterizes into the next buffer while `M5.Display.pushImageDMA()` flushes the previous dirty rect.
+2. **Dual PSRAM Partial Buffers + Optional DMA (`pushImageDMA`)**: Optionally allocate two `468 × 48` `RGB565` OPI PSRAM buffers (`lv_display_set_buffers(..., buf_a, buf_b, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL)`) so LVGL rasterizes into the next buffer while `M5.Display.pushImageDMA()` flushes the previous dirty rect (starter `display_esp32.cpp` defaults to synchronous `pushImage()`).
 3. **Reactive State with `lv_observer` / `lv_subject_t`**: Bind portable watch state directly to UI widgets (`lv_subject_add_observer_obj` / `lv_label_bind_text`) so widgets update cleanly only when values change.
 4. **Native Round Widgets & Physical Controls**: Use `lv_scale` (`LV_SCALE_MODE_ROUND_INNER` / `ROUND_OUTER`) for circular ticks and gauges, `lv_group` to steer focus/edit actions from `BtnA`/`BtnB` alongside touch, and `lv_anim_timeline` for coordinated transitions.
 5. **Rich Typography & Vector Assets**: Store `.ttf` fonts (`TinyTTF`) or `lv_lottie` JSON (`ThorVG` — requires `ARGB8888` layer buffer) in the `3.375 MB` `spiffs`/`LittleFS` partition rather than bloating flash code.

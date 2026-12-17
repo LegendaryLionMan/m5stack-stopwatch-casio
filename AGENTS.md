@@ -79,8 +79,9 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    - **`README.md`** (developer specs, controls, build/QA commands, `@JSON`/REST endpoints).
    - **`AGENTS.md` & `.github/skills/*`** (whenever hardware invariants, rendering rules, or optimizations change).
    Keep `include/watch_config.h` secrets and personal coordinates/SSIDs out of all documentation.
-5. **Mandatory Version Bump & Release Gate Before Every Push**:
-   Whenever preparing to push any commit to `origin`, **always ask the user if they want to increase the version name** (defaulting to incrementing at least the `PATCH` number, e.g., `v1.0.1 -> v1.0.2`, so every push tracks content changes cleanly). Unless the user opts out, update the version badge/link in `README.md`, move release notes under a dated `## [vX.Y.Z] - YYYY-MM-DD` heading in `CHANGELOG.md`, push the branch + `vX.Y.Z` Git tag, and create the GitHub Release via `gh release create`.
+   - Follow [`04. Documentation/WRITING-GUIDE.md`](04.%20Documentation/WRITING-GUIDE.md), [`VISUAL-GUIDE.md`](04.%20Documentation/VISUAL-GUIDE.md), and [`GLOSSARY.md`](04.%20Documentation/GLOSSARY.md); run `python tools/check_documentation.py` (blocking) and `python tools/check_documentation.py --advisory` before commits.
+5. **Release-on-Merge Gate (Never Bump Versions Manually in PRs)**:
+   Describe changes under `## [Unreleased]` in `CHANGELOG.md`. Do **not** manually bump versions, push release tags, or run `gh release create` inside pull requests (`verify.yml` enforces `tools/auto_release.py guard`, and `.github/workflows/auto-release.yml` bumps/tags automatically on merge).
 
 ## 5. Included Agent Skills (`.github/skills/`)
 

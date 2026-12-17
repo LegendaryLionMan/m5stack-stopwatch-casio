@@ -52,3 +52,43 @@ class DepsCheckTests(unittest.TestCase):
             changed = dc.apply_safe_updates(root, rep)
             self.assertEqual(changed, ["platformio.ini"])
             self.assertIn("lvgl/lvgl @ 9.6.1", (root / "platformio.ini").read_text(encoding="utf-8"))
+
+    def test_unknown_age_prerelease_npm_advisory_and_empty_license(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "deps-policy.json").write_text(
+                json.dumps({"auto_pr": True, "cooldown_days": 5, "ignore_packages": ["ignored/pkg"]}),
+                encoding="utf-8",
+            )
+            (root / "platformio.ini").write_text(
+                "[env:e]\nlib_deps =\n"
+                "    age/unknown @ 1.0.0\n"
+                "    age/four @ 1.0.0\n"
+                "    age/five @ 1.0.0\n"
+                "    pre/rel @ 1.0.0\n"
+                "    ignored/pkg @ 1.0.0\n",
+                encoding="utf-8",
+            )
+            (root / "package.json").write_text('{"devDependencies":{"playwright-core":"1.0.0"}}', encoding="utf-8")
+
+            # Empty PyPI license should never IndexError
+            with unittest.mock.patch.object(
+                dc, "_fetch_json", return_value={"info": {"version": "2.0.0", "license": ""}, "releases": {}}
+            ):
+                meta = dc._lookup_latest({"ecosystem": "pypi", "name": "demo"}, dt.date(2026, 12, 16))
+                self.assertEqual(meta["license"], "")
+                self.assertIsNone(meta["age_days"])
+
+            def fake_lookup(dep, _today):
+                return {
+                    "age/unknown": {"latest": "1.0.1", "age_days": None, "license": "MIT"},
+                    "age/four": {"latest": "1.0.1", "age_days": 4, "license": "MIT"},
+                    "age/five": {"latest": "1.0.1", "age_days": 5, "license": "MIT"},
+                    "pre/rel": {"latest": "1.1.0-rc1", "age_days": 20, "license": "MIT"},
+                    "ignored/pkg": {"latest": "1.0.1", "age_days": 20, "license": "MIT"},
+                    "playwright-core": {"latest": "1.1.0", "age_days": 20, "license": "Apache-2.0"},
+                }[dep["name"]]
+
+            rep = dc.evaluate_dependencies(root, profile="stopwatch", lookup_fn=fake_lookup)
+            self.assertEqual([c["name"] for c in rep["safe_candidates"]], ["age/five"])

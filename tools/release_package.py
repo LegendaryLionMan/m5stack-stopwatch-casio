@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -124,6 +125,28 @@ def package_release(
     boot_app0 = find_boot_app0()
 
     outputs: list[Path] = []
+    profiles_meta: dict[str, Any] = {}
+    status_file = ROOT / "project-status.json"
+    firmware_family = "m5stack-stopwatch-c152"
+    if status_file.is_file():
+        try:
+            st = json.loads(status_file.read_text(encoding="utf-8"))
+            if isinstance(st, dict) and st.get("name"):
+                slug = re.sub(r"[^a-z0-9]+", "-", str(st["name"]).lower()).strip("-")
+                if slug:
+                    firmware_family = slug
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+
+    commit_sha = ""
+    if (ROOT / ".git").exists():
+        try:
+            commit_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            commit_sha = ""
+
     for env in envs:
         build_dir = build_base / env
         bootloader = build_dir / "bootloader.bin"
@@ -138,6 +161,9 @@ def package_release(
         outputs.append(fw_out)
 
         merged_out = out_dir / f"{env}-{ver}-merged.bin"
+        # Bootloader + partition table + boot_app0 + app0; note ESP32-S3 bootloader uses dio
+        # while app0 runs qio (see HARDWARE-PLAYBOOK.md section 1). Merge pads 0x9000-0xDFFF with 0xFF,
+        # so *-merged.bin is strictly a FRESH INSTALL image (overwrites NVS).
         subprocess.run(
             [
                 str(esptool_py_exe),
@@ -166,6 +192,44 @@ def package_release(
             check=True,
         )
         outputs.append(merged_out)
+        profiles_meta[env] = {
+            "profile": env,
+            "firmware_family": firmware_family,
+            "schema_version": 1,
+            "firmware_file": fw_out.name,
+            "firmware_sha256": sha256_file(fw_out),
+            "firmware_bytes": fw_out.stat().st_size,
+            "merged_file": merged_out.name,
+            "merged_sha256": sha256_file(merged_out),
+            "merged_bytes": merged_out.stat().st_size,
+            "install_mode": "fresh-install-erases-nvs",
+            "app_flash_mode": "qio",
+            "bootloader_flash_mode": "dio",
+        }
+
+    meta_path = out_dir / "release-metadata.json"
+    meta_payload = {
+        "schema_version": 1,
+        "version": ver,
+        "commit_sha": commit_sha,
+        "chip_family": "ESP32-S3",
+        "board": "C152",
+        "firmware_family": firmware_family,
+        "flash_size_bytes": 16 * 1024 * 1024,
+        "partition_table": "default_16MB.csv",
+        "persistent_regions": [
+            {"name": "nvs", "offset": 0x9000, "size": 0x5000},
+            {"name": "otadata", "offset": 0xE000, "size": 0x2000},
+            {"name": "coredump", "offset": 0xFF0000, "size": 0x10000},
+        ],
+        "ota_slots": {
+            "ota_0": {"offset": 0x10000, "size": 0x640000},
+            "ota_1": {"offset": 0x650000, "size": 0x640000},
+        },
+        "profiles": profiles_meta,
+    }
+    meta_path.write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8", newline="\n")
+    outputs.append(meta_path)
 
     sums_path = out_dir / "SHA256SUMS.txt"
     lines = [f"{sha256_file(path)}  {path.name}" for path in outputs]

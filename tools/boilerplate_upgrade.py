@@ -17,7 +17,16 @@ LEGACY_REPO_ALIASES = {
 MANIFEST_PATH = "tools/boilerplate-manifest.json"
 STATUS_FILE = "project-status.json"
 BRANDING_FILE = "tools/branding.json"
-REMOTE_NAME = "boilerplate"
+TAG_NAMESPACE = "refs/boilerplate/tags"
+MAIN_REF = "refs/boilerplate/main"
+
+# Key spellings seen in sibling lineage blocks (English and Portuguese).
+_LINEAGE_KEYS = {
+    "repo": ("repo", "repository", "repositorio", "repositório"),
+    "version": ("version", "versao", "versão"),
+    "revision": ("revision", "revisao", "revisão", "sha"),
+    "synced_at": ("synced_at", "sincronizado_em", "data"),
+}
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _CHANGELOG_HEADING_RE = re.compile(r"^##\s+\[(v?\d+\.\d+\.\d+)\](?:\s*-\s*(\S+))?\s*$", re.MULTILINE)
@@ -65,7 +74,9 @@ def load_manifest(root: Path) -> dict[str, Any]:
 
 
 def _match_pattern(rel_posix: str, pattern: str) -> bool:
-    pat = pattern.replace("\\", "/").lstrip("./")
+    pat = pattern.replace("\\", "/")
+    while pat.startswith("./"):
+        pat = pat[2:]
     if pat.endswith("/**"):
         prefix = pat[:-3].rstrip("/")
         return rel_posix == prefix or rel_posix.startswith(prefix + "/")
@@ -73,13 +84,60 @@ def _match_pattern(rel_posix: str, pattern: str) -> bool:
 
 
 def classify_path(rel_path: str, manifest: dict[str, Any]) -> str:
-    """Classify a repo-relative path into project_owned, managed, merge, or unclassified."""
-    rel_posix = rel_path.replace("\\", "/").lstrip("./")
-    for category in ("project_owned", "managed", "merge"):
+    """Classify a repo-relative path into project_owned, template_only, managed, merge, or unclassified."""
+    rel_posix = rel_path.replace("\\", "/")
+    while rel_posix.startswith("./"):
+        rel_posix = rel_posix[2:]
+    for category in ("project_owned", "template_only", "managed", "merge"):
         for pattern in manifest.get(category, ()):
             if _match_pattern(rel_posix, pattern):
                 return category
     return "unclassified"
+
+
+def _load_manifest_at_ref(root: Path, git_ref: str) -> dict[str, Any] | None:
+    proc = subprocess.run(
+        ["git", "show", f"{git_ref}:{MANIFEST_PATH}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        data = json.loads(proc.stdout)
+        if all(isinstance(data.get(k), list) for k in ("managed", "merge", "project_owned")):
+            return data
+    except (ValueError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def classify_path_reconciled(
+    rel_path: str,
+    *,
+    local_manifest: dict[str, Any],
+    base_manifest: dict[str, Any] | None = None,
+    target_manifest: dict[str, Any] | None = None,
+) -> str:
+    """Conservatively reconcile classification across base, local, and target manifests."""
+    local_cat = classify_path(rel_path, local_manifest)
+    base_cat = classify_path(rel_path, base_manifest) if base_manifest else "unclassified"
+    target_cat = classify_path(rel_path, target_manifest) if target_manifest else "unclassified"
+
+    if "project_owned" in (local_cat, base_cat):
+        return "project_owned"
+    if "template_only" in (target_cat, local_cat):
+        return "template_only"
+    if target_cat == "managed":
+        return "managed"
+    if target_cat == "merge" and local_cat == "unclassified":
+        return "merge"
+    if local_cat != "unclassified":
+        return local_cat
+    if target_cat != "unclassified":
+        return target_cat
+    return base_cat
 
 
 def parse_changelog_between(
@@ -207,6 +265,93 @@ def _current_self_version(root: Path) -> str | None:
     return None
 
 
+def _pick_lineage_field(entry: dict[str, Any], field: str) -> Any:
+    for key in _LINEAGE_KEYS[field]:
+        if entry.get(key) not in (None, ""):
+            return entry[key]
+    return None
+
+
+def read_lineage(state: dict[str, Any], repo: str = DEFAULT_REPO) -> dict[str, Any] | None:
+    """Return the lineage entry for ``repo`` from ``project-status.json``.
+
+    Accepts either the standard ``boilerplate`` object or a list of objects (dual-boilerplate
+    repos) with English or Portuguese keys (``repositorio``/``versao``/``revisao``/``sincronizado_em``)
+    and optional ``v``-prefixed SemVer versions. Falls back to ``template_revision``.
+    """
+    if not isinstance(state, dict):
+        return None
+    target_canon = canonical_repo(repo).lower()
+    block = state.get("boilerplate")
+    entries = block if isinstance(block, list) else ([block] if isinstance(block, dict) else [])
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_repo = str(_pick_lineage_field(entry, "repo") or "").strip()
+        canon_entry_repo = canonical_repo(raw_repo) if raw_repo else ""
+        if canon_entry_repo and canon_entry_repo.lower() != target_canon:
+            continue
+        if not raw_repo and len(entries) > 1:
+            continue
+        raw_version = _pick_lineage_field(entry, "version")
+        try:
+            version = normalize_version(str(raw_version)) if raw_version is not None else None
+        except ValueError:
+            version = None
+        revision = _pick_lineage_field(entry, "revision") or state.get("template_revision")
+        synced_at = _pick_lineage_field(entry, "synced_at")
+        non_standard = isinstance(block, list) or not (
+            isinstance(block, dict)
+            and {"repo", "version", "revision", "synced_at"} <= block.keys()
+            and isinstance(raw_version, str)
+            and not raw_version.strip().startswith("v")
+        )
+        effective_repo = canonical_repo(raw_repo) if raw_repo else canonical_repo(repo)
+        return {
+            "repo": effective_repo,
+            "recorded_repo": raw_repo or canonical_repo(repo),
+            "stale_repo": bool(raw_repo and effective_repo != raw_repo),
+            "version": version,
+            "revision": str(revision).strip() if revision else None,
+            "synced_at": str(synced_at).strip() if synced_at else None,
+            "non_standard": non_standard,
+        }
+    return None
+
+
+def write_lineage(state: dict[str, Any], lineage: dict[str, Any], repo: str = DEFAULT_REPO) -> dict[str, Any]:
+    """Store ``lineage`` for ``repo`` in ``state``; preserves other boilerplates in list blocks."""
+    target_canon = canonical_repo(lineage.get("repo") or repo)
+    entry: dict[str, Any] = {
+        "repo": target_canon,
+        "version": normalize_version(str(lineage["version"])),
+        "revision": str(lineage["revision"]),
+        "synced_at": str(lineage.get("synced_at") or date.today().isoformat()),
+    }
+    for extra_key in ("pending_target_version", "pending_target_revision", "pending_merge_paths"):
+        if lineage.get(extra_key):
+            entry[extra_key] = lineage[extra_key]
+    block = state.get("boilerplate")
+    if isinstance(block, list):
+        updated_list: list[Any] = []
+        replaced = False
+        for item in block:
+            raw_repo = str(_pick_lineage_field(item, "repo") or "").strip() if isinstance(item, dict) else ""
+            if isinstance(item, dict) and raw_repo and canonical_repo(raw_repo).lower() == target_canon.lower():
+                if not replaced:
+                    updated_list.append(entry)
+                    replaced = True
+                continue
+            updated_list.append(item)
+        if not replaced:
+            updated_list.append(entry)
+        state["boilerplate"] = updated_list
+    else:
+        state["boilerplate"] = entry
+    state["template_revision"] = entry["revision"]
+    return state
+
+
 def get_version_info(
     root: Path,
     *,
@@ -216,7 +361,6 @@ def get_version_info(
     root = Path(root).resolve()
     state = _read_status_json(root)
     kind = state.get("kind")
-    lineage = state.get("boilerplate") if isinstance(state.get("boilerplate"), dict) else {}
 
     if kind == "template":
         raw_repo = DEFAULT_REPO
@@ -231,15 +375,27 @@ def get_version_info(
             except subprocess.SubprocessError:
                 revision = None
         synced_at = None
+        stale_repo = False
+        non_standard = False
     else:
-        raw_repo = str(lineage.get("repo") or "").strip()
-        repo = canonical_repo(raw_repo)
-        raw_ver = lineage.get("version")
-        current_version = normalize_version(raw_ver) if isinstance(raw_ver, str) and raw_ver.strip() else None
-        revision = lineage.get("revision") or state.get("template_revision")
-        synced_at = lineage.get("synced_at")
+        lineage = read_lineage(state)
+        if lineage:
+            repo = lineage["repo"]
+            raw_repo = lineage["recorded_repo"]
+            stale_repo = lineage["stale_repo"]
+            current_version = lineage["version"]
+            revision = lineage["revision"]
+            synced_at = lineage["synced_at"]
+            non_standard = lineage["non_standard"]
+        else:
+            raw_repo = DEFAULT_REPO
+            repo = DEFAULT_REPO
+            stale_repo = False
+            current_version = None
+            revision = state.get("template_revision")
+            synced_at = None
+            non_standard = False
 
-    stale_repo = bool(raw_repo and raw_repo != repo)
     latest = resolve_latest_release(repo, offline=offline, remote_url=remote_url)
     latest_version = latest["version"] if latest else None
 
@@ -261,6 +417,8 @@ def get_version_info(
         )
     elif stale_repo:
         hint = f"Update boilerplate.repo in project-status.json from `{raw_repo}` to `{repo}`."
+    elif non_standard:
+        hint = "Lineage uses a non-standard block; `adopt` normalizes it in project-status.json."
 
     return {
         "kind": kind,
@@ -268,6 +426,7 @@ def get_version_info(
         "boilerplate_repo": repo,
         "recorded_repo": raw_repo or repo,
         "stale_repo": stale_repo,
+        "non_standard_lineage": non_standard,
         "current_version": current_version,
         "current_revision": revision,
         "synced_at": synced_at,
@@ -323,31 +482,42 @@ def adopt_boilerplate(
             f"Could not resolve commit SHA for v{norm_ver}. Pass --revision <full-sha> explicitly."
         )
 
-    state["template_revision"] = resolved_rev
-    state["boilerplate"] = {
-        "repo": canonical_repo(repo),
-        "version": norm_ver,
-        "revision": resolved_rev,
-        "synced_at": date.today().isoformat(),
-    }
+    write_lineage(
+        state,
+        {
+            "repo": canonical_repo(repo),
+            "version": norm_ver,
+            "revision": resolved_rev,
+            "synced_at": date.today().isoformat(),
+        },
+        repo=canonical_repo(repo),
+    )
     _write_status_json(root, state)
-    return state["boilerplate"]
+    return read_lineage(state, repo=canonical_repo(repo)) or {}
+
+
+def fetch_boilerplate(root: Path, repo: str = DEFAULT_REPO, *, remote_url: str | None = None) -> str:
+    """Fetch upstream tags and main into ``refs/boilerplate/*`` without touching ``refs/tags/*``."""
+    url = _remote_url_for(canonical_repo(repo), remote_url)
+    subprocess.run(
+        [
+            "git",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            url,
+            f"+refs/tags/v*:{TAG_NAMESPACE}/v*",
+            f"+refs/heads/main:{MAIN_REF}",
+        ],
+        cwd=root,
+        check=True,
+    )
+    return url
 
 
 def ensure_boilerplate_remote(root: Path, repo: str, *, remote_url: str | None = None) -> str:
-    url = _remote_url_for(canonical_repo(repo), remote_url)
-    existing = subprocess.run(
-        ["git", "remote", "get-url", REMOTE_NAME],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    )
-    if existing.returncode != 0:
-        subprocess.run(["git", "remote", "add", REMOTE_NAME, url], cwd=root, check=True)
-    elif existing.stdout.strip() != url:
-        subprocess.run(["git", "remote", "set-url", REMOTE_NAME, url], cwd=root, check=True)
-    subprocess.run(["git", "fetch", REMOTE_NAME, "--tags", "--quiet"], cwd=root, check=True)
-    return url
+    """Backward-compatible alias that fetches into ``refs/boilerplate/*``."""
+    return fetch_boilerplate(root, repo, remote_url=remote_url)
 
 
 def _resolve_refs(
@@ -358,14 +528,16 @@ def _resolve_refs(
     remote_url: str | None = None,
 ) -> tuple[str, str, str | None, str]:
     repo = info["boilerplate_repo"]
-    ensure_boilerplate_remote(root, repo, remote_url=remote_url)
+    fetch_boilerplate(root, repo, remote_url=remote_url)
 
     target_ver = normalize_version(to_version) if to_version else None
     if not target_ver:
         latest = resolve_latest_release(repo, remote_url=remote_url)
         if not latest:
             tags_out = subprocess.check_output(
-                ["git", "tag", "--list", "v*"], cwd=root, text=True
+                ["git", "for-each-ref", "--format=%(refname:strip=3)", TAG_NAMESPACE],
+                cwd=root,
+                text=True,
             ).splitlines()
             parsed = []
             for t in tags_out:
@@ -380,19 +552,19 @@ def _resolve_refs(
         else:
             target_ver = latest["version"]
 
-    to_ref = f"v{target_ver}"
+    to_ref = f"{TAG_NAMESPACE}/v{target_ver}"
     subprocess.run(["git", "rev-parse", "--verify", f"{to_ref}^{{commit}}"], cwd=root, check=True, capture_output=True)
 
     from_ver = info.get("current_version")
     from_rev = info.get("current_revision")
     from_ref = None
-    if from_ver:
-        tag_ref = f"v{from_ver}"
-        if subprocess.run(["git", "rev-parse", "--verify", f"{tag_ref}^{{commit}}"], cwd=root, capture_output=True).returncode == 0:
-            from_ref = tag_ref
-    if not from_ref and from_rev:
+    if from_rev:
         if subprocess.run(["git", "rev-parse", "--verify", f"{from_rev}^{{commit}}"], cwd=root, capture_output=True).returncode == 0:
             from_ref = from_rev
+    if not from_ref and from_ver:
+        tag_ref = f"{TAG_NAMESPACE}/v{from_ver}"
+        if subprocess.run(["git", "rev-parse", "--verify", f"{tag_ref}^{{commit}}"], cwd=root, capture_output=True).returncode == 0:
+            from_ref = tag_ref
     if not from_ref:
         raise ValueError(
             "Cannot locate baseline boilerplate revision or tag locally. "
@@ -423,7 +595,15 @@ def upgrade_check(
     }
 
 
-def _diff_entries(root: Path, from_ref: str, to_ref: str, manifest: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
+def _diff_entries(
+    root: Path,
+    from_ref: str,
+    to_ref: str,
+    local_manifest: dict[str, Any],
+    *,
+    base_manifest: dict[str, Any] | None = None,
+    target_manifest: dict[str, Any] | None = None,
+) -> dict[str, list[dict[str, str]]]:
     raw = subprocess.check_output(
         ["git", "diff", "--name-status", "--no-renames", from_ref, to_ref],
         cwd=root,
@@ -433,13 +613,19 @@ def _diff_entries(root: Path, from_ref: str, to_ref: str, manifest: dict[str, An
         "managed": [],
         "merge": [],
         "project_owned": [],
+        "template_only": [],
         "unclassified": [],
     }
     for line in raw.splitlines():
         if not line.strip():
             continue
         status, _, path = line.partition("\t")
-        cat = classify_path(path, manifest)
+        cat = classify_path_reconciled(
+            path,
+            local_manifest=local_manifest,
+            base_manifest=base_manifest,
+            target_manifest=target_manifest,
+        )
         grouped[cat].append({"status": status.strip(), "path": path})
     return grouped
 
@@ -455,8 +641,17 @@ def upgrade_plan(
     from_ref, to_ref, from_ver, target_ver = _resolve_refs(
         root, info, to_version=to_version, remote_url=remote_url
     )
-    manifest = load_manifest(root)
-    grouped = _diff_entries(root, from_ref, to_ref, manifest)
+    local_manifest = load_manifest(root)
+    base_manifest = _load_manifest_at_ref(root, from_ref)
+    target_manifest = _load_manifest_at_ref(root, to_ref)
+    grouped = _diff_entries(
+        root,
+        from_ref,
+        to_ref,
+        local_manifest,
+        base_manifest=base_manifest,
+        target_manifest=target_manifest,
+    )
     changelog_text = subprocess.check_output(
         ["git", "show", f"{to_ref}:CHANGELOG.md"], cwd=root, text=True
     )
@@ -469,6 +664,72 @@ def upgrade_plan(
         "changes": grouped,
         "changelog_entries": entries,
     }
+
+
+def repair_boilerplate(
+    root: Path,
+    *,
+    to_version: str | None = None,
+    remote_url: str | None = None,
+) -> dict[str, Any]:
+    """Backfill missing managed files from the recorded or target boilerplate revision."""
+    root = Path(root).resolve()
+    info = get_version_info(root, remote_url=remote_url)
+    repo = info["boilerplate_repo"]
+    if remote_url or not (info.get("current_revision") and subprocess.run(
+        ["git", "rev-parse", "--verify", f"{info['current_revision']}^{{commit}}"],
+        cwd=root, capture_output=True
+    ).returncode == 0):
+        fetch_boilerplate(root, repo, remote_url=remote_url)
+
+    target_ref = None
+    if to_version:
+        target_ref = f"{TAG_NAMESPACE}/v{normalize_version(to_version)}"
+    elif info.get("current_version"):
+        cand = f"{TAG_NAMESPACE}/v{info['current_version']}"
+        if subprocess.run(["git", "rev-parse", "--verify", f"{cand}^{{commit}}"], cwd=root, capture_output=True).returncode == 0:
+            target_ref = cand
+    if not target_ref and info.get("current_revision"):
+        target_ref = info["current_revision"]
+    if not target_ref:
+        raise ValueError("Cannot locate boilerplate revision to repair from.")
+
+    local_manifest = load_manifest(root)
+    target_manifest = _load_manifest_at_ref(root, target_ref) or local_manifest
+    tracked_raw = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", target_ref],
+        cwd=root,
+        text=True,
+    )
+    restored: list[str] = []
+    for rel in tracked_raw.splitlines():
+        if not rel.strip():
+            continue
+        cat = classify_path_reconciled(rel, local_manifest=local_manifest, target_manifest=target_manifest)
+        if cat != "managed":
+            continue
+        dst = root / rel
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            content = subprocess.check_output(["git", "show", f"{target_ref}:{rel}"], cwd=root)
+            dst.write_bytes(content)
+            restored.append(rel)
+    return {"ref": target_ref, "restored": restored}
+
+
+def _matches_target_ref(root: Path, to_ref: str, item: dict[str, str]) -> bool:
+    """Return True when the local working tree already matches ``to_ref`` for ``item``."""
+    rel = item["path"]
+    status = item["status"][:1].upper()
+    target_path = root / rel
+    if status == "D":
+        return not target_path.exists()
+    if not target_path.is_file():
+        return False
+    proc = subprocess.run(["git", "show", f"{to_ref}:{rel}"], cwd=root, capture_output=True)
+    if proc.returncode != 0:
+        return False
+    return target_path.read_bytes() == proc.stdout
 
 
 def upgrade_apply(
@@ -495,7 +756,27 @@ def upgrade_apply(
     ).strip()
 
     categories = ["managed"] if managed_only else ["managed", "merge"]
-    selected_paths = [item["path"] for cat in categories for item in plan["changes"][cat]]
+    skipped_absent_local: list[str] = []
+    candidate_items: list[dict[str, str]] = []
+    for cat in categories:
+        for item in plan["changes"][cat]:
+            if cat == "merge" and item["status"][:1].upper() == "M" and not (root / item["path"]).exists():
+                skipped_absent_local.append(item["path"])
+                continue
+            candidate_items.append(item)
+    selected_paths = [
+        item["path"] for item in candidate_items if not _matches_target_ref(root, to_ref, item)
+    ]
+    pending_merge_paths = (
+        [
+            item["path"]
+            for item in plan["changes"]["merge"]
+            if not _matches_target_ref(root, to_ref, item)
+            and not (item["status"][:1].upper() == "M" and not (root / item["path"]).exists())
+        ]
+        if managed_only
+        else []
+    )
 
     branch_name = branch or f"chore/boilerplate-upgrade-v{target_ver}"
     current_branch = subprocess.check_output(
@@ -534,14 +815,38 @@ def upgrade_apply(
 
     if not conflicts:
         state = _read_status_json(root)
-        repo = canonical_repo((state.get("boilerplate") or {}).get("repo"))
-        state["template_revision"] = target_rev
-        state["boilerplate"] = {
-            "repo": repo,
-            "version": target_ver,
-            "revision": target_rev,
-            "synced_at": date.today().isoformat(),
-        }
+        existing_lineage = read_lineage(state) or {}
+        repo = canonical_repo(existing_lineage.get("repo"))
+        if pending_merge_paths:
+            # Keep baseline version/revision until merge-classified paths are also reconciled.
+            base_ver = plan["from_version"] or existing_lineage.get("version") or target_ver
+            base_rev = existing_lineage.get("revision") or subprocess.check_output(
+                ["git", "rev-parse", f"{from_ref}^{{commit}}"], cwd=root, text=True
+            ).strip()
+            write_lineage(
+                state,
+                {
+                    "repo": repo,
+                    "version": base_ver,
+                    "revision": base_rev,
+                    "synced_at": existing_lineage.get("synced_at") or date.today().isoformat(),
+                    "pending_target_version": target_ver,
+                    "pending_target_revision": target_rev,
+                    "pending_merge_paths": pending_merge_paths,
+                },
+                repo=repo,
+            )
+        else:
+            write_lineage(
+                state,
+                {
+                    "repo": repo,
+                    "version": target_ver,
+                    "revision": target_rev,
+                    "synced_at": date.today().isoformat(),
+                },
+                repo=repo,
+            )
         _write_status_json(root, state)
 
     return {
@@ -550,6 +855,8 @@ def upgrade_apply(
         "to_version": target_ver,
         "target_revision": target_rev,
         "applied_paths": applied_paths,
+        "pending_merge_paths": pending_merge_paths,
+        "skipped_absent_local": skipped_absent_local,
         "skipped_project_owned": [item["path"] for item in plan["changes"]["project_owned"]],
         "conflicts": conflicts,
         "changelog_entries": plan["changelog_entries"],
@@ -692,10 +999,11 @@ def collect_fleet_status(
         if not app_release and branding_json and branding_json.get("version"):
             app_release = f"v{str(branding_json['version']).lstrip('v')} (unreleased)"
 
-        bp_block = (status_json or {}).get("boilerplate") if isinstance((status_json or {}).get("boilerplate"), dict) else {}
-        raw_bp_repo = str(bp_block.get("repo") or "").strip()
-        recorded_ver = bp_block.get("version")
-        recorded_rev = bp_block.get("revision") or (status_json or {}).get("template_revision")
+        lineage = read_lineage(status_json) if status_json else None
+        raw_bp_repo = lineage["recorded_repo"] if lineage else ""
+        recorded_ver = lineage["version"] if lineage else None
+        recorded_rev = (lineage["revision"] if lineage else None) or (status_json or {}).get("template_revision")
+        non_standard_lineage = bool(lineage and lineage.get("non_standard"))
         if not recorded_ver and (status_json or {}).get("kind") == "template" and branding_json:
             recorded_ver = branding_json.get("version")
 
@@ -724,7 +1032,8 @@ def collect_fleet_status(
             "app_release": app_release or "-",
             "boilerplate_version": norm_recorded or "-",
             "boilerplate_revision": (str(recorded_rev)[:7] if recorded_rev else "-"),
-            "stale_repo": bool(raw_bp_repo and canonical_repo(raw_bp_repo) != raw_bp_repo),
+            "stale_repo": bool(lineage and lineage.get("stale_repo")),
+            "non_standard_lineage": non_standard_lineage,
             "status": bp_status,
             "main_protected": _gh_endpoint_ok(f"repos/{slug}/branches/main/protection"),
             "discussions": bool(entry.get("hasDiscussionsEnabled")),
@@ -793,6 +1102,8 @@ def format_fleet_markdown(report: dict[str, Any]) -> str:
         notes = []
         if row.get("stale_repo"):
             notes.append("stale `boilerplate.repo` (`m5stack-stopwatch-template`)")
+        if row.get("non_standard_lineage"):
+            notes.append("non-standard lineage block (`adopt` normalizes it)")
         if row.get("status") == "untracked (legacy)":
             notes.append("needs `project.py adopt`")
         elif row.get("status") == "untracked":

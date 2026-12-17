@@ -69,11 +69,18 @@ class SecurityGateTests(unittest.TestCase):
             self.assertIn("static.stopwatch.json_nesting_limit", rules)
 
     def test_waivers_honor_expiry_and_sbom_lists_pio_and_npm(self):
-        sbom = sg.generate_sbom(ROOT, "stopwatch")
+        sbom = sg.generate_sbom(ROOT, "stopwatch", release_version="v1.7.3", commit_sha="deadbeef" * 5)
         self.assertEqual(sbom["bomFormat"], "CycloneDX")
-        names = {c["name"] for c in sbom["components"]}
-        self.assertIn("lvgl/lvgl", names)
-        self.assertIn("m5stack/M5Unified", names)
+        self.assertEqual(sg.validate_cyclonedx_sbom(sbom, expected_version="v1.7.3"), [])
+        self.assertEqual(sbom["metadata"]["component"]["version"], "1.7.3")
+        sbom2 = sg.generate_sbom(ROOT, "stopwatch", release_version="v1.7.4", commit_sha="cafebabe" * 5)
+        self.assertNotEqual(sbom["serialNumber"], sbom2["serialNumber"])
+        by_name = {c["name"]: c for c in sbom["components"]}
+        self.assertIn("lvgl/lvgl", by_name)
+        self.assertIn("m5stack/M5Unified", by_name)
+        self.assertEqual(by_name["lvgl/lvgl"]["scope"], "required")
+        self.assertEqual(by_name["actions/checkout"]["scope"], "excluded")
+        self.assertTrue(sg.validate_cyclonedx_sbom({"bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": "urn:uuid:1", "metadata": {"component": {"version": "0.0.0"}}, "components": []}))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

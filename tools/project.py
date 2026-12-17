@@ -1,4 +1,5 @@
 """Local project status, verification, and template generation."""
+from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
@@ -17,6 +18,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+from typing import Any
+import uuid
 import zipfile
 from urllib.parse import unquote, urlsplit
 
@@ -26,6 +29,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import boilerplate_upgrade  # noqa: E402
+import check_documentation  # noqa: E402
+import flash_update  # noqa: E402
 import render_branding  # noqa: E402
 STATUS_FILE = "project-status.json"
 BUG_REPORT = "03. Testing/BUG_REPORT.md"
@@ -119,16 +124,14 @@ def read_status(root):
     ):
         raise ValueError(f"Invalid project fields in {STATUS_FILE}.")
     if state["kind"] == "project":
-        lineage = state.get("boilerplate")
+        lineage_block = state.get("boilerplate")
+        parsed_lineage = boilerplate_upgrade.read_lineage(state) if lineage_block is not None else None
         rev_candidates = [state.get("template_revision")]
-        if lineage is not None:
-            if not isinstance(lineage, dict):
+        if lineage_block is not None:
+            if parsed_lineage is None or not parsed_lineage.get("version"):
                 raise ValueError(f"Invalid 'boilerplate' block in {STATUS_FILE}.")
-            for key in ("repo", "version", "revision", "synced_at"):
-                if not isinstance(lineage.get(key), str) or not lineage[key].strip():
-                    raise ValueError(f"Missing boilerplate.{key} in {STATUS_FILE}.")
-            boilerplate_upgrade.parse_semver(lineage["version"])
-            rev_candidates.append(lineage.get("revision"))
+            boilerplate_upgrade.parse_semver(parsed_lineage["version"])
+            rev_candidates.append(parsed_lineage.get("revision"))
         valid_revs = [
             r for r in rev_candidates
             if isinstance(r, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", r)
@@ -176,7 +179,11 @@ def check_skills_parity(root):
 
 
 TEMPLATE_ONLY_PREFIXES = (f"{FIRMWARE}/", "03. Testing/companion/")
-TEMPLATE_ONLY_FILES = {"04. Documentation/PROJECTS.md", ".github/workflows/release.yml"}
+TEMPLATE_ONLY_FILES = {
+    "04. Documentation/PROJECTS.md",
+    ".github/workflows/release.yml",
+    "04. Documentation/firmware-selector.html",
+}
 
 
 def uses_project_verification(state):
@@ -267,7 +274,12 @@ def check(root):
         "platformio.ini",
         "02. Implementation/MODULES.md",
         "04. Documentation/STRUCTURE-POLICY.md",
+        "04. Documentation/WRITING-GUIDE.md",
+        "04. Documentation/VISUAL-GUIDE.md",
+        "04. Documentation/GLOSSARY.md",
+        "04. Documentation/firmware-selector.html",
         *companion_req,
+        "tools/check_documentation.py",
         "tools/embed_companion.py",
         "tools/check_owner_card.py",
         "tools/lvgl_sdl_flags.py",
@@ -287,6 +299,8 @@ def check(root):
         "tools/bench_hw.py",
         "tools/build_pages_hub.py",
         "tools/release_package.py",
+        "tools/flash_update.py",
+        "tools/png_inspect.py",
         header_banner,
         "04. Documentation/USER_MANUAL.md",
         "04. Documentation/PROJECTS.md",
@@ -299,6 +313,7 @@ def check(root):
         f"{HOST_TESTS}/test_verification.py",
         f"{HOST_TESTS}/test_lvgl_replay.py",
         f"{HOST_TESTS}/test_hygiene.py",
+        f"{HOST_TESTS}/test_documentation.py",
         f"{HOST_TESTS}/test_boilerplate_upgrade.py",
         f"{FIRMWARE}/include/lv_conf.h",
         f"{FIRMWARE}/include/stopwatch_modules/lvgl/timer_view.h",
@@ -353,6 +368,9 @@ def check(root):
         raise ValueError("Missing project files: " + ", ".join(missing))
     check_owner_card(root, quick_ref=quick_ref)
     check_skills_parity(root)
+    doc_profile_errors = check_documentation.check_profile_consistency(root)
+    if doc_profile_errors:
+        raise ValueError("; ".join(doc_profile_errors))
     return state
 
 
@@ -584,7 +602,97 @@ def bump_version(root: Path, version: str, *, skip_banner: bool = False) -> dict
     }
 
 
-def _reset_branding_and_readme(checkout: Path, name: str, *, skip_banner: bool = False) -> None:
+def _detect_project_repo_slug(checkout: Path, explicit_repo: str | None = None) -> str | None:
+    if explicit_repo and "/" in explicit_repo.strip():
+        cand = explicit_repo.strip()
+        if cand != boilerplate_upgrade.DEFAULT_REPO:
+            return cand
+    if (checkout / ".git").exists():
+        try:
+            url = subprocess.check_output(
+                ["git", "remote", "get-url", "origin"],
+                cwd=checkout,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            slug = _parse_github_slug_from_url(url)
+            if slug and slug not in {
+                boilerplate_upgrade.DEFAULT_REPO,
+                "LegendaryLionMan/m5stack-stopwatch-template",
+            }:
+                return slug
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def _rewrite_readme_identity(
+    readme: str,
+    *,
+    name: str,
+    project_repo: str | None,
+) -> str:
+    readme = re.sub(
+        r'<h1 align="center">.*?</h1>',
+        f'<h1 align="center">{html.escape(name)}</h1>',
+        readme,
+        count=1,
+        flags=re.DOTALL,
+    )
+    readme = re.sub(r"release-v\d+\.\d+\.\d+-", "release-v0.1.0-", readme)
+    readme = re.sub(r"Release v\d+\.\d+\.\d+", "Release v0.1.0", readme)
+    readme = re.sub(r"/releases/tag/v\d+\.\d+\.\d+", "/releases/tag/v0.1.0", readme)
+    readme = re.sub(r"\[`v\d+\.\d+\.\d+`\]", "[`v0.1.0`]", readme)
+
+    bp_repo = boilerplate_upgrade.DEFAULT_REPO
+    if project_repo and "/" in project_repo:
+        owner, slug = project_repo.split("/", 1)
+        pages_url = f"https://{owner.lower()}.github.io/{slug}/"
+        readme = readme.replace(
+            f"https://legendarylionman.github.io/legendarylionman-m5stack-stopwatch-boilerplate/",
+            pages_url,
+        )
+        # Preserve explicit boilerplate lineage attribution lines while rewriting project URLs.
+        rewritten_lines: list[str] = []
+        for line in readme.splitlines(keepends=True):
+            if "Use this template" in line or "boilerplate" in line.lower() and (
+                "CHANGELOG.md" in line or "BOILERPLATE-UPGRADES.md" in line or "new?template_name" in line
+            ):
+                rewritten_lines.append(line)
+            else:
+                rewritten_lines.append(
+                    line.replace(bp_repo, project_repo).replace(
+                        "LegendaryLionMan/m5stack-stopwatch-template", project_repo
+                    )
+                )
+        readme = "".join(rewritten_lines)
+    else:
+        # Unknown remote: unwrap release/CI badges linking to boilerplate & omit stale Pages URL.
+        readme = re.sub(
+            rf'<a href="https://github\.com/{re.escape(bp_repo)}/(?:releases|actions)[^"]*">(<img [^>]+>)</a>',
+            r"\1",
+            readme,
+        )
+        readme = re.sub(
+            rf'\[`v0\.1\.0`\]\(https://github\.com/{re.escape(bp_repo)}/releases/tag/v0\.1\.0\)',
+            "`v0.1.0`",
+            readme,
+        )
+        readme = readme.replace(
+            "https://legendarylionman.github.io/legendarylionman-m5stack-stopwatch-boilerplate/",
+            "#quick-start",
+        )
+    return readme
+
+
+def _reset_branding_and_readme(
+    checkout: Path,
+    name: str,
+    *,
+    skip_banner: bool = False,
+    repo: str | None = None,
+) -> None:
+    project_repo = _detect_project_repo_slug(checkout, explicit_repo=repo)
     title_white, title_gold = _split_banner_title(name)
     branding_path = checkout / "tools" / "branding.json"
     cfg = render_branding.load_branding_config(branding_path)
@@ -608,24 +716,20 @@ def _reset_branding_and_readme(checkout: Path, name: str, *, skip_banner: bool =
         f"{name} — M5Stack StopWatch C152 (ESP32-S3R8 · 468×468 AMOLED) firmware and offline setup companion."
     )
     gh_cfg["topics"] = base_topics
-    gh_cfg["homepage"] = ""
+    if project_repo:
+        owner, slug = project_repo.split("/", 1)
+        gh_cfg["repo"] = project_repo
+        gh_cfg["homepage"] = f"https://{owner.lower()}.github.io/{slug}/"
+    else:
+        gh_cfg.pop("repo", None)
+        gh_cfg["homepage"] = ""
     cfg["github"] = gh_cfg
     branding_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
     readme_path = checkout / "README.md"
     if readme_path.is_file():
         readme = readme_path.read_text(encoding="utf-8")
-        readme = re.sub(
-            r'<h1 align="center">.*?</h1>',
-            f'<h1 align="center">{html.escape(name)}</h1>',
-            readme,
-            count=1,
-            flags=re.DOTALL,
-        )
-        readme = re.sub(r"release-v\d+\.\d+\.\d+-", "release-v0.1.0-", readme)
-        readme = re.sub(r"Release v\d+\.\d+\.\d+", "Release v0.1.0", readme)
-        readme = re.sub(r"/releases/tag/v\d+\.\d+\.\d+", "/releases/tag/v0.1.0", readme)
-        readme = re.sub(r"\[`v\d+\.\d+\.\d+`\]", "[`v0.1.0`]", readme)
+        readme = _rewrite_readme_identity(readme, name=name, project_repo=project_repo)
         readme_path.write_text(readme, encoding="utf-8", newline="\n")
 
     if not skip_banner:
@@ -883,10 +987,11 @@ def show_status(state, root=ROOT, *, offline=False, remote_url=None):
     print(f"Stage: {document.split('/')[0]}")
     print(f"Focus: {state['focus']}")
     print(f"Read: {document}")
-    if isinstance(state.get("boilerplate"), dict):
-        bp = state["boilerplate"]
-        short_rev = str(bp.get("revision", ""))[:10]
-        print(f"Boilerplate: {bp.get('repo')} v{bp.get('version')} ({short_rev}, synced {bp.get('synced_at')})")
+    parsed_lineage = boilerplate_upgrade.read_lineage(state) if isinstance(state, dict) else None
+    if parsed_lineage and parsed_lineage.get("version"):
+        short_rev = str(parsed_lineage.get("revision") or "")[:10]
+        sync_note = f", synced {parsed_lineage['synced_at']}" if parsed_lineage.get("synced_at") else ""
+        print(f"Boilerplate: {parsed_lineage['repo']} v{parsed_lineage['version']} ({short_rev}{sync_note})")
     elif "template_revision" in state:
         print(f"Template revision: {state['template_revision']}")
     for label, info in lock_status_summary(Path(root)).items():
@@ -933,6 +1038,25 @@ def lock_status_summary(root: Path, *, hw_lock_path: Path | None = None) -> dict
     }
 
 
+def _parse_issue_number(ref: Any) -> int | None:
+    if isinstance(ref, int):
+        return ref
+    text = str(ref or "").strip()
+    if text.isdigit():
+        return int(text)
+    match = re.search(r"/issues/(\d+)$", text)
+    return int(match.group(1)) if match else None
+
+
+def _write_lock_exclusive(path: Path, payload: dict) -> None:
+    data = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
 def acquire_lock(
     root: Path,
     *,
@@ -944,6 +1068,8 @@ def acquire_lock(
     github: bool = False,
     repo: str | None = None,
     hw_lock_path: Path | None = None,
+    lease_id: str | None = None,
+    renew: bool = False,
 ) -> dict:
     owner_clean = owner.strip()
     if not owner_clean:
@@ -951,55 +1077,119 @@ def acquire_lock(
     if ttl_minutes <= 0:
         raise ValueError("--ttl must be positive minutes.")
     path = lock_file_path(root, hardware=hardware, hw_lock_path=hw_lock_path)
-    existing = read_lock(path)
-    if existing and not existing.get("expired") and not force:
-        if existing.get("owner") != owner_clean:
-            raise ValueError(
-                f"Blocked: {'C152 hardware' if hardware else 'repository'} is IN WORK by "
-                f"{existing.get('owner')} on {existing.get('host')} until {existing.get('expires_at')} "
-                f"({existing.get('note') or 'no note'}). Wait or pass --force."
-            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scope = "hardware" if hardware else "repo"
+
     now = datetime.now(timezone.utc).replace(microsecond=0)
     expires = now + timedelta(minutes=ttl_minutes)
-    payload = {
-        "scope": "hardware" if hardware else "repo",
+    active_lease = lease_id.strip() if lease_id else uuid.uuid4().hex
+    payload: dict[str, Any] = {
+        "scope": scope,
         "owner": owner_clean,
+        "lease_id": active_lease,
+        "pid": os.getpid(),
         "host": socket.gethostname(),
         "note": note.strip() or ("Active physical watch session" if hardware else "Active LLM session"),
         "created_at": now.isoformat().replace("+00:00", "Z"),
         "expires_at": expires.isoformat().replace("+00:00", "Z"),
     }
-    if github:
-        slug = _resolve_github_slug(Path(root), repo)
-        subprocess.run(
-            [
-                "gh", "label", "create", "in-work", "--repo", slug,
-                "--color", "d93f0b",
-                "--description", "Actively locked by an AI agent or developer session",
-                "--force",
-            ],
-            cwd=root,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        issue_url = subprocess.check_output(
-            [
-                "gh", "issue", "create", "--repo", slug,
-                "--label", "in-work",
-                "--title", f"[IN WORK] {payload['note']} ({owner_clean})",
-                "--body", (
-                    f"Locked by `{owner_clean}` on `{payload['host']}` until `{payload['expires_at']}`.\n\n"
-                    "Another agent or contributor should coordinate before editing or flashing."
-                ),
-            ],
-            cwd=root,
-            text=True,
-        ).strip()
-        payload["github_issue"] = issue_url
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    if renew:
+        existing = read_lock(path)
+        if not existing:
+            raise ValueError(f"Cannot renew: no active {scope} lock at {path}.")
+        if existing.get("expired"):
+            raise ValueError(f"Cannot renew expired {scope} lock; acquire a fresh lock.")
+        if existing.get("owner") != owner_clean or not lease_id or existing.get("lease_id") != lease_id:
+            raise ValueError(f"Cannot renew {scope} lock: owner or lease_id mismatch.")
+        renewed = dict(existing)
+        renewed.pop("expired", None)
+        renewed.pop("path", None)
+        renewed["expires_at"] = expires.isoformat().replace("+00:00", "Z")
+        if note.strip():
+            renewed["note"] = note.strip()
+        tmp = path.parent / f".tmp-lock-{uuid.uuid4().hex[:8]}"
+        tmp.write_text(json.dumps(renewed, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        tmp.replace(path)
+        renewed["path"] = str(path)
+        return renewed
+
+    acquired = False
+    for _ in range(4):
+        try:
+            _write_lock_exclusive(path, payload)
+            acquired = True
+            break
+        except FileExistsError:
+            existing = read_lock(path)
+            if existing is None:
+                try:
+                    path.unlink()
+                    continue
+                except OSError:
+                    continue
+            if existing.get("expired") or force:
+                stale_tag = f".tmp-stale-{uuid.uuid4().hex[:8]}"
+                stale_tmp = path.parent / stale_tag
+                try:
+                    path.replace(stale_tmp)
+                    stale_tmp.unlink(missing_ok=True)
+                    continue
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    raise ValueError(f"Concurrent lock contention on {path}: {error}") from error
+            raise ValueError(
+                f"Blocked: {'C152 hardware' if hardware else 'repository'} is IN WORK by "
+                f"{existing.get('owner')} (lease {existing.get('lease_id', 'legacy')}) on "
+                f"{existing.get('host')} until {existing.get('expires_at')} "
+                f"({existing.get('note') or 'no note'}). Wait or pass --force."
+            )
+
+    if not acquired:
+        raise ValueError(f"Blocked: could not exclusively acquire lock at {path} due to concurrent claims.")
+
+    if github:
+        try:
+            slug = _resolve_github_slug(Path(root), repo)
+            subprocess.run(
+                [
+                    "gh", "label", "create", "in-work", "--repo", slug,
+                    "--color", "d93f0b",
+                    "--description", "Actively locked by an AI agent or developer session",
+                    "--force",
+                ],
+                cwd=root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            issue_url = subprocess.check_output(
+                [
+                    "gh", "issue", "create", "--repo", slug,
+                    "--label", "in-work",
+                    "--title", f"[IN WORK] {payload['note']} ({owner_clean})",
+                    "--body", (
+                        f"Locked by `{owner_clean}` on `{payload['host']}` until `{payload['expires_at']}`.\n\n"
+                        f"<!-- lock-lease:{payload['lease_id']} scope:{scope} -->\n"
+                        "Another agent or contributor should coordinate before editing or flashing."
+                    ),
+                ],
+                cwd=root,
+                text=True,
+            ).strip()
+            payload["github_repo"] = slug
+            payload["github_issue"] = issue_url
+            issue_num = _parse_issue_number(issue_url)
+            if issue_num is not None:
+                payload["github_issue_number"] = issue_num
+            tmp = path.parent / f".tmp-lock-{uuid.uuid4().hex[:8]}"
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            tmp.replace(path)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+
     payload["path"] = str(path)
     return payload
 
@@ -1007,6 +1197,8 @@ def acquire_lock(
 def release_lock(
     root: Path,
     *,
+    owner: str | None = None,
+    lease_id: str | None = None,
     hardware: bool = False,
     github: bool = False,
     repo: str | None = None,
@@ -1015,31 +1207,52 @@ def release_lock(
 ) -> dict:
     path = lock_file_path(root, hardware=hardware, hw_lock_path=hw_lock_path)
     existing = read_lock(path)
+    if existing and not force:
+        if lease_id and existing.get("lease_id") != lease_id:
+            raise ValueError(
+                f"Lock release refused: lease_id mismatch (held by {existing.get('owner')})."
+            )
+        if owner and existing.get("owner") != owner.strip():
+            raise ValueError(
+                f"Lock release refused: held by {existing.get('owner')}, not {owner.strip()}."
+            )
+
+    closed_issues: list[int] = []
+    if github and existing:
+        issue_num = _parse_issue_number(existing.get("github_issue_number") or existing.get("github_issue"))
+        if issue_num is not None:
+            slug = str(existing.get("github_repo") or "").strip() or _resolve_github_slug(Path(root), repo)
+            try:
+                subprocess.run(
+                    [
+                        "gh", "issue", "close", str(issue_num), "--repo", slug,
+                        "--comment", f"Session finished; In-Work lock ({existing.get('lease_id', 'local')}) released.",
+                    ],
+                    cwd=root,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                closed_issues.append(issue_num)
+            except (OSError, subprocess.SubprocessError) as error:
+                retry_state = dict(existing)
+                retry_state.pop("expired", None)
+                retry_state.pop("path", None)
+                retry_state["pending_github_close"] = True
+                retry_state["github_close_error"] = str(error)
+                retry_state["github_close_retry_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                tmp = path.parent / f".tmp-lock-{uuid.uuid4().hex[:8]}"
+                tmp.write_text(json.dumps(retry_state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+                tmp.replace(path)
+                raise ValueError(
+                    f"Failed to close stored In-Work GitHub issue #{issue_num}; lock retained for retry: {error}"
+                ) from error
+
     removed = False
     if path.is_file():
         path.unlink()
         removed = True
-    closed_issues = []
-    if github:
-        slug = _resolve_github_slug(Path(root), repo)
-        proc = subprocess.run(
-            ["gh", "issue", "list", "--repo", slug, "--label", "in-work", "--state", "open", "--json", "number"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        for item in json.loads(proc.stdout or "[]"):
-            num = str(item["number"])
-            subprocess.run(
-                ["gh", "issue", "close", num, "--repo", slug, "--comment", "Session finished; In-Work lock released."],
-                cwd=root,
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            closed_issues.append(int(num))
-    elif not removed and not force and existing is None:
+    elif not force and existing is None:
         return {"released": False, "path": str(path), "closed_issues": closed_issues}
     return {"released": removed, "path": str(path), "closed_issues": closed_issues}
 
@@ -1063,8 +1276,18 @@ def check_embedded_companion():
     print("The embedded setup page matches the desktop companion.")
 
 
+def _require_pio(pio: str | None) -> str:
+    if not pio:
+        raise ValueError("Install PlatformIO Core and put pio on PATH.")
+    return pio
+
+
+def _run_pio(pio: str | None, args: list[str]) -> None:
+    run([_require_pio(pio), *args])
+
+
 def verify_lvgl_replay(pio, capture_dir=None):
-    run([pio, "run", "-e", "native-lvgl"])
+    _run_pio(pio, ["run", "-e", "native-lvgl"])
     program = "program.exe" if os.name == "nt" else "program"
     executable = build_folder() / "native-lvgl" / program
     if capture_dir is not None:
@@ -1084,7 +1307,7 @@ def verify_companion_browser():
 
 
 def verify_firmware(pio, environment):
-    run([pio, "run", "-e", environment])
+    _run_pio(pio, ["run", "-e", environment])
     if environment == MODULE_TARGETS["setup-ap"]:
         check_embedded_companion()
 
@@ -1092,14 +1315,12 @@ def verify_firmware(pio, environment):
 def verify(native_only, modules, capture_dir=None):
     check(ROOT)
     pio = shutil.which("pio") or shutil.which("platformio")
-    if not pio:
-        raise ValueError("Install PlatformIO Core and put pio on PATH.")
     checks = [
         ("security audit", partial(run, [sys.executable, "tools/security_audit.py"])),
         ("offline security gate", partial(run, [sys.executable, "tools/security_gate.py", "--profile", "stopwatch", "--offline", "--fail-on", "high"])),
         ("verification workflow", partial(run, [sys.executable, "-B", "-m", "unittest", "discover", "-s", HOST_TESTS])),
-        ("native timer tests", partial(run, [pio, "test", "-e", "native"])),
-        ("native console demo", partial(run, [pio, "run", "-e", "native", "-t", "exec"])),
+        ("native timer tests", partial(_run_pio, pio, ["test", "-e", "native"])),
+        ("native console demo", partial(_run_pio, pio, ["run", "-e", "native", "-t", "exec"])),
     ]
     if "lvgl" in modules:
         checks.append(("LVGL replay", partial(verify_lvgl_replay, pio, capture_dir)))
@@ -1170,10 +1391,10 @@ def doctor_report(root=ROOT, *, offline=False, remote_url=None):
     node = shutil.which("node")
 
     stale_boilerplate_repo = None
-    if isinstance(state, dict) and isinstance(state.get("boilerplate"), dict):
-        recorded_repo = str(state["boilerplate"].get("repo") or "").strip()
-        if recorded_repo and boilerplate_upgrade.canonical_repo(recorded_repo) != recorded_repo:
-            stale_boilerplate_repo = recorded_repo
+    if isinstance(state, dict):
+        parsed_lineage = boilerplate_upgrade.read_lineage(state)
+        if parsed_lineage and parsed_lineage.get("stale_repo"):
+            stale_boilerplate_repo = parsed_lineage.get("recorded_repo")
 
     return {
         "root": str(root),
@@ -1242,6 +1463,46 @@ def _boilerplate_version_for(root: Path) -> str:
     return "1.2.0"
 
 
+def _resolve_upstream_boilerplate_sha(
+    root: Path,
+    boilerplate_version: str,
+    *,
+    offline: bool = False,
+    remote_url: str | None = None,
+) -> str | None:
+    if offline:
+        return None
+    tag = f"v{boilerplate_upgrade.normalize_version(boilerplate_version)}"
+    urls = [remote_url] if remote_url else [boilerplate_upgrade._remote_url_for(boilerplate_upgrade.DEFAULT_REPO)]
+    for url in urls:
+        if not url:
+            continue
+        try:
+            proc = subprocess.run(
+                ["git", "ls-remote", "--tags", url, f"refs/tags/{tag}^{{}}", f"refs/tags/{tag}"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            peeled = None
+            direct = None
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                if parts[1].endswith("^{}"):
+                    peeled = parts[0]
+                else:
+                    direct = parts[0]
+            if peeled or direct:
+                return peeled or direct
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
 def _initialize_project_tree(
     checkout: Path,
     name: str,
@@ -1250,6 +1511,7 @@ def _initialize_project_tree(
     *,
     skip_banner: bool = False,
     init_git: bool = False,
+    repo: str | None = None,
 ) -> None:
     write_status(checkout, {
         "name": name,
@@ -1275,7 +1537,7 @@ def _initialize_project_tree(
         release_text = release_wf.read_text(encoding="utf-8")
         release_text = release_text.replace(" --all --out ", " --env m5stack-stopwatch --out ")
         release_wf.write_text(release_text, encoding="utf-8", newline="\n")
-    _reset_branding_and_readme(checkout, name, skip_banner=skip_banner)
+    _reset_branding_and_readme(checkout, name, skip_banner=skip_banner, repo=repo)
     check(checkout)
     if init_git:
         subprocess.run(["git", "init", "-b", "main"], cwd=checkout, check=True)
@@ -1285,7 +1547,7 @@ def _initialize_project_tree(
         subprocess.run(["git", "config", "--local", "core.hooksPath", ".githooks"], cwd=checkout, check=True)
 
 
-def new_project(name, destination, *, skip_banner=False):
+def new_project(name, destination, *, skip_banner=False, repo=None):
     name = name.strip()
     if not name:
         raise ValueError("Enter a project name.")
@@ -1307,7 +1569,7 @@ def new_project(name, destination, *, skip_banner=False):
         if check(checkout)["kind"] != "template":
             raise ValueError("Run new from a committed template checkout.")
         _initialize_project_tree(
-            checkout, name, revision, boilerplate_version, skip_banner=skip_banner, init_git=True
+            checkout, name, revision, boilerplate_version, skip_banner=skip_banner, init_git=True, repo=repo
         )
 
         if os.name == "nt":
@@ -1323,7 +1585,17 @@ def new_project(name, destination, *, skip_banner=False):
     print(f"Created {destination} from v{boilerplate_version} ({revision})")
 
 
-def init_project(name, *, skip_banner=False, force=False, root=ROOT):
+def init_project(
+    name,
+    *,
+    skip_banner=False,
+    force=False,
+    root=ROOT,
+    revision=None,
+    remote_url=None,
+    offline=False,
+    repo=None,
+):
     root = Path(root).resolve()
     name = name.strip()
     if not name:
@@ -1331,19 +1603,23 @@ def init_project(name, *, skip_banner=False, force=False, root=ROOT):
     state = check(root)
     if state["kind"] == "project" and not force:
         raise ValueError("Project is already initialized. Pass --force to re-initialize.")
-    revision = "0" * 40
-    if (root / ".git").exists():
-        try:
-            revision = subprocess.check_output(
-                ["git", "rev-parse", "--verify", "HEAD"], cwd=root, text=True
-            ).strip()
-        except subprocess.SubprocessError:
-            revision = "0" * 40
     boilerplate_version = _boilerplate_version_for(root)
-    _initialize_project_tree(
-        root, name, revision, boilerplate_version, skip_banner=skip_banner, init_git=False
+    resolved_rev = revision.strip() if revision else _resolve_upstream_boilerplate_sha(
+        root, boilerplate_version, offline=_is_offline(offline), remote_url=remote_url
     )
-    print(f"Initialized {root} as '{name}' from boilerplate v{boilerplate_version} ({revision})")
+    if not resolved_rev:
+        resolved_rev = "0" * 40
+        if (root / ".git").exists():
+            try:
+                resolved_rev = subprocess.check_output(
+                    ["git", "rev-parse", "--verify", "HEAD"], cwd=root, text=True
+                ).strip()
+            except subprocess.SubprocessError:
+                resolved_rev = "0" * 40
+    _initialize_project_tree(
+        root, name, resolved_rev, boilerplate_version, skip_banner=skip_banner, init_git=False, repo=repo
+    )
+    print(f"Initialized {root} as '{name}' from boilerplate v{boilerplate_version} ({resolved_rev})")
 
 
 def check_generation():
@@ -1421,11 +1697,16 @@ def main():
     new.add_argument("name")
     new.add_argument("destination", type=Path)
     new.add_argument("--skip-banner", action="store_true", help="Skip re-rendering 04. Documentation/header-banner.png.")
+    new.add_argument("--repo", default=None, help="Optional GitHub owner/repo slug to rewrite README links.")
 
     init = commands.add_parser("init", help="Initialize this repository in place after 'Use this template'.")
     init.add_argument("name")
     init.add_argument("--skip-banner", action="store_true", help="Skip re-rendering 04. Documentation/header-banner.png.")
     init.add_argument("--force", action="store_true", help="Re-initialize even if kind is already 'project'.")
+    init.add_argument("--revision", default=None, help="Optional upstream boilerplate commit SHA override.")
+    init.add_argument("--offline", action="store_true", help="Skip querying upstream boilerplate release SHA.")
+    init.add_argument("--repo", default=None, help="Optional GitHub owner/repo slug.")
+    init.add_argument("--remote-url", default=None, help=argparse.SUPPRESS)
 
     version_cmd = commands.add_parser("version", help="Compare recorded boilerplate version with latest release.")
     version_cmd.add_argument("--offline", action="store_true", help="Skip remote GitHub/git tag queries.")
@@ -1443,6 +1724,7 @@ def main():
     upgrade_mode.add_argument("--check", action="store_true", help="Show changelog and upgrade notes between versions.")
     upgrade_mode.add_argument("--plan", action="store_true", help="Preview managed/merge/project-owned diffs.")
     upgrade_mode.add_argument("--apply", action="store_true", help="Apply upgrade patch on a new branch via 3-way merge.")
+    upgrade_mode.add_argument("--repair", action="store_true", help="Backfill missing managed files from recorded boilerplate revision.")
     upgrade.add_argument("--to", default=None, help="Target boilerplate tag or version (default: latest release).")
     upgrade.add_argument("--branch", default=None, help="Branch name to create for --apply.")
     upgrade.add_argument("--managed-only", action="store_true", help="Only apply 'managed' paths, skipping 'merge' paths.")
@@ -1485,13 +1767,24 @@ def main():
     lock_cmd.add_argument("--hardware", action="store_true", help="Lock shared physical C152 USB watch access (~/.stopwatch-hw.lock.json).")
     lock_cmd.add_argument("--github", action="store_true", help="Also open an [IN WORK] GitHub issue with label 'in-work'.")
     lock_cmd.add_argument("--repo", default=None, help="Optional owner/repo target when --github is set.")
+    lock_cmd.add_argument("--lease-id", default=None, help="Lease ID for renewal.")
+    lock_cmd.add_argument("--renew", action="store_true", help="Extend expiry on an active matching lock.")
     lock_cmd.add_argument("--force", action="store_true", help="Override an existing active lock.")
 
     unlock_cmd = commands.add_parser("unlock", help="Release the IN WORK lock on this repo or C152 USB hardware.")
+    unlock_cmd.add_argument("--owner", default=None, help="Verify lock owner before releasing.")
+    unlock_cmd.add_argument("--lease-id", default=None, help="Verify lease_id before releasing.")
     unlock_cmd.add_argument("--hardware", action="store_true", help="Release the shared C152 USB hardware lock.")
-    unlock_cmd.add_argument("--github", action="store_true", help="Close open 'in-work' GitHub issues.")
+    unlock_cmd.add_argument("--github", action="store_true", help="Close only the stored 'in-work' GitHub issue for this lock.")
     unlock_cmd.add_argument("--repo", default=None, help="Optional owner/repo target when --github is set.")
-    unlock_cmd.add_argument("--force", action="store_true", help="Succeed cleanly even if no local lock exists.")
+    unlock_cmd.add_argument("--force", action="store_true", help="Force release despite owner/lease mismatch or missing local lock.")
+
+    upd_cmd = commands.add_parser("update", help="Data-preserving verified OTA slot firmware update over USB.")
+    upd_cmd.add_argument("--port", required=True, help="Serial port (e.g. COM3 or /dev/ttyACM0).")
+    upd_cmd.add_argument("--package", type=Path, required=True, help="Path to *-firmware.bin app image.")
+    upd_cmd.add_argument("--metadata", type=Path, required=True, help="Path to release-metadata.json.")
+    upd_cmd.add_argument("--profile", default="m5stack-stopwatch", help="Firmware profile key.")
+    upd_cmd.add_argument("--dry-run", action="store_true", help="Validate partition/slot/range without writing flash.")
 
     args = parser.parse_args()
 
@@ -1546,9 +1839,17 @@ def main():
             else:
                 verify(args.native_only, set(args.module), args.capture_dir)
         elif args.command == "new":
-            new_project(args.name, args.destination, skip_banner=args.skip_banner)
+            new_project(args.name, args.destination, skip_banner=args.skip_banner, repo=args.repo)
         elif args.command == "init":
-            init_project(args.name, skip_banner=args.skip_banner, force=args.force)
+            init_project(
+                args.name,
+                skip_banner=args.skip_banner,
+                force=args.force,
+                revision=args.revision,
+                remote_url=args.remote_url,
+                offline=args.offline,
+                repo=args.repo,
+            )
         elif args.command == "version":
             info = boilerplate_upgrade.get_version_info(
                 ROOT, offline=_is_offline(args.offline), remote_url=args.remote_url
@@ -1579,6 +1880,9 @@ def main():
                     print(f"  {category} ({len(items)}):")
                     for item in items:
                         print(f"    {item['status']}  {item['path']}")
+            elif args.repair:
+                res = boilerplate_upgrade.repair_boilerplate(ROOT, to_version=args.to, remote_url=args.remote_url)
+                print(json.dumps(res, indent=2, ensure_ascii=False))
             elif args.apply:
                 res = boilerplate_upgrade.upgrade_apply(
                     ROOT,
@@ -1629,17 +1933,39 @@ def main():
                     force=args.force,
                     github=args.github,
                     repo=args.repo,
+                    lease_id=args.lease_id,
+                    renew=args.renew,
                 )
                 print(json.dumps(res, indent=2, ensure_ascii=False))
         elif args.command == "unlock":
             res = release_lock(
                 ROOT,
+                owner=args.owner,
+                lease_id=args.lease_id,
                 hardware=args.hardware,
                 github=args.github,
                 repo=args.repo,
                 force=args.force,
             )
             print(json.dumps(res, indent=2, ensure_ascii=False))
+        elif args.command == "update":
+            plan = flash_update.perform_cli_update(
+                port=args.port,
+                package_path=args.package.resolve(),
+                metadata_path=args.metadata.resolve(),
+                profile=args.profile,
+                dry_run=args.dry_run,
+            )
+            print(json.dumps({
+                "profile": plan.profile,
+                "active_slot": plan.active_slot,
+                "target_slot": plan.target_slot,
+                "target_offset": hex(plan.target_offset),
+                "sector_range": [hex(plan.sector_start), hex(plan.sector_end)],
+                "next_otadata_offset": hex(plan.next_otadata_offset),
+                "next_otadata_seq": plan.next_otadata_seq,
+                "dry_run": args.dry_run,
+            }, indent=2))
     except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Project command failed: {error}\n")
 

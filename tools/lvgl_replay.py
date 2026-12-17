@@ -3,12 +3,14 @@
 import argparse
 import functools
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
+from typing import Any
 import zlib
 
 
@@ -94,7 +96,74 @@ def write_png(path: Path, pixels: bytes, *, circular: bool = True, size: int = S
     )
 
 
-def run_replay(executable: Path, output: Path, *, circular: bool = True) -> None:
+def compile_json_trace(trace_data: dict[str, Any]) -> str:
+    """Compile a versioned JSON input trace (version == 1) into ``SWTRACE 1`` lines."""
+    if int(trace_data.get("version") or 0) != 1:
+        raise ValueError(f"Unsupported trace version: {trace_data.get('version')!r}")
+    events = trace_data.get("events")
+    if not isinstance(events, list) or not events:
+        raise ValueError("Trace must contain a non-empty 'events' list.")
+
+    lines = ["SWTRACE 1"]
+    for ev in events:
+        op = str(ev.get("op") or "").upper()
+        t = int(ev["t"])
+        if op in {"DOWN", "UP", "MOVE"}:
+            lines.append(f"{op} {t} {int(ev['x'])} {int(ev['y'])}")
+        elif op in {"KEY_A", "KEY_B", "STEP"}:
+            lines.append(f"{op} {t}")
+        elif op == "CAPTURE":
+            lines.append(f"CAPTURE {t} {ev['name']}")
+        else:
+            raise ValueError(f"Unsupported trace op: {op!r}")
+    return "\n".join(lines) + "\n"
+
+
+def _parse_trace_summary(text: str) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            out[k.strip()] = int(v.strip())
+    return out
+
+
+def run_trace_file(executable: Path, trace_json: Path, output: Path, *, circular: bool = True) -> dict[str, Any]:
+    """Replay a versioned JSON trace twice and verify deterministic outputs."""
+    data = json.loads(trace_json.read_text(encoding="utf-8"))
+    compiled = compile_json_trace(data)
+    output.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
+
+    with tempfile.TemporaryDirectory() as temp:
+        tmp = Path(temp)
+        trace_file = tmp / "compiled.trace"
+        trace_file.write_text(compiled, encoding="utf-8", newline="\n")
+        first, second = tmp / "first", tmp / "second"
+        first.mkdir()
+        second.mkdir()
+        for folder in (first, second):
+            subprocess.run([str(executable), "--trace", str(trace_file), str(folder)], env=env, check=True, timeout=30)
+
+        sum1 = _parse_trace_summary((first / "trace_result.txt").read_text(encoding="utf-8"))
+        sum2 = _parse_trace_summary((second / "trace_result.txt").read_text(encoding="utf-8"))
+        if sum1 != sum2:
+            raise ValueError(f"Non-deterministic trace summary: {sum1} != {sum2}")
+
+        frames: list[str] = []
+        for frame in sorted(first.glob("*.rgb565")):
+            p1 = frame.read_bytes()
+            p2 = (second / frame.name).read_bytes()
+            if len(p1) != SIZE * SIZE * 2:
+                raise ValueError(f"{frame.name} has {len(p1)} bytes, expected {SIZE * SIZE * 2}")
+            if p1 != p2:
+                raise ValueError(f"{frame.name} produced different pixels on identical runs")
+            write_png(output / f"{frame.stem}.png", p1, circular=circular)
+            frames.append(frame.stem)
+    return {"summary": sum1, "frames": frames}
+
+
+def run_replay(executable: Path, output: Path, *, circular: bool = True, include_extended: bool = True) -> None:
     output.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
     failures = []
@@ -124,6 +193,27 @@ def run_replay(executable: Path, output: Path, *, circular: bool = True) -> None
                     failures.append(f"{name} pixel hash {digest} differs from {REFERENCE[name]}")
                 else:
                     print(f"{name}: {digest}", flush=True)
+
+        if include_extended:
+            for folder in (first, second):
+                subprocess.run(
+                    [str(executable), "--scenario", "extended", str(folder)],
+                    env=env,
+                    check=True,
+                    timeout=30,
+                )
+            sum1 = _parse_trace_summary((first / "trace_result.txt").read_text(encoding="utf-8"))
+            sum2 = _parse_trace_summary((second / "trace_result.txt").read_text(encoding="utf-8"))
+            if sum1 != sum2:
+                failures.append(f"extended summary differs across identical runs: {sum1} != {sum2}")
+            ext1 = (first / "extended.rgb565").read_bytes()
+            ext2 = (second / "extended.rgb565").read_bytes()
+            if len(ext1) != SIZE * SIZE * 2 or ext1 != ext2:
+                failures.append("extended replay frame mismatch across identical runs")
+            else:
+                write_png(output / "extended.png", ext1, circular=circular)
+                print(f"extended: toggles={sum1.get('toggles')} resets={sum1.get('resets')} elapsed_ms={sum1.get('elapsed_ms')}", flush=True)
+
     if failures:
         raise ValueError("\n".join(failures))
 
@@ -138,9 +228,19 @@ def main() -> None:
         default="round",
         help="Output round circular RGBA PNGs (default) or raw square RGB PNGs.",
     )
+    parser.add_argument(
+        "--trace",
+        type=Path,
+        default=None,
+        help="Optional versioned JSON input trace to replay twice deterministically.",
+    )
     args = parser.parse_args()
     try:
-        run_replay(args.executable.resolve(), args.output.resolve(), circular=(args.shape == "round"))
+        if args.trace is not None:
+            res = run_trace_file(args.executable.resolve(), args.trace.resolve(), args.output.resolve(), circular=(args.shape == "round"))
+            print(json.dumps(res, indent=2), flush=True)
+        else:
+            run_replay(args.executable.resolve(), args.output.resolve(), circular=(args.shape == "round"))
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         parser.exit(1, f"LVGL replay failed: {error}\n")
     print(f"LVGL replay passed. Captures saved to {args.output.resolve()}")

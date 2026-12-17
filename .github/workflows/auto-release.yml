@@ -68,6 +68,7 @@ jobs:
           echo "$plan"
           echo "version=$(echo "$plan" | python -c 'import json,sys; print(json.load(sys.stdin)["version"] or "")')" >> "$GITHUB_OUTPUT"
           echo "pending=$(echo "$plan" | python -c 'import json,sys; print(json.load(sys.stdin)["pending_tag"] or "")')" >> "$GITHUB_OUTPUT"
+          echo "pending_commit=$(echo "$plan" | python -c 'import json,sys; print(json.load(sys.stdin).get("pending_commit") or "")')" >> "$GITHUB_OUTPUT"
           echo "prefix=$(python tools/auto_release.py get tag_prefix)" >> "$GITHUB_OUTPUT"
       - name: Nothing to release
         if: steps.plan.outputs.version == '' && steps.plan.outputs.pending == ''
@@ -91,79 +92,153 @@ jobs:
             echo "::warning::No RELEASE_TOKEN secret: GitHub will hold this release pull request's checks until the owner approves them."
           fi
           branch="release/$PREFIX$VERSION"
-          # Release pull requests left open by an earlier run are out of date: close them.
-          for old in $(gh pr list --state open --json number,headRefName --jq '.[] | select(.headRefName | startswith("release/")) | .number'); do
-            gh pr close "$old" --delete-branch --comment "Superseded by a newer run of the release workflow."
+          # Close only workflow-owned release PRs belonging to this repository.
+          for old in $(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
+            --json number,headRefName,isCrossRepository,body,title \
+            --jq '.[] | select(.isCrossRepository == false and (.headRefName | startswith("release/")) and ((.body | contains("<!-- auto-release-workflow -->")) or (.title | test("^release: v?[0-9]+\\.[0-9]+\\.[0-9]+$")))) | .number'); do
+            gh pr close "$old" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "Superseded by a newer run of the release workflow."
           done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
+          old_sha=""
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git fetch origin "$branch"
+            old_sha="$(git rev-parse "origin/$branch")"
+            last_msg="$(git log -1 --format=%s "$old_sha")"
+            if ! echo "$last_msg" | grep -qE '^release: '; then
+              echo "::error::Refusing to overwrite non-automation commits on $branch ($old_sha)." >&2
+              exit 1
+            fi
+          fi
+          git checkout -B "$branch"
           git add -A
           git commit -m "release: $PREFIX$VERSION"
-          # The branch belongs to this workflow: replace what an interrupted run left behind.
-          git push --force origin "$branch"
-          gh pr create --base "$BASE" --head "$branch" --title "release: $PREFIX$VERSION" \
-            --body "Automated release of $PREFIX$VERSION (see the CHANGELOG). The workflow merges it once the required checks pass and then tags it."
-          echo "number=$(gh pr view "$branch" --json number --jq .number)" >> "$GITHUB_OUTPUT"
+          if [ -n "$old_sha" ]; then
+            git push --force-with-lease="$branch:$old_sha" origin "$branch"
+          else
+            git push origin "$branch"
+          fi
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "release: $PREFIX$VERSION" \
+            --body $'Automated release of '"$PREFIX$VERSION"$' (see the CHANGELOG). The workflow merges it once the required checks pass and then tags it.\n\n<!-- auto-release-workflow -->'
+          echo "number=$(gh pr view "$branch" --repo "$GITHUB_REPOSITORY" --json number --jq .number)" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
-      - name: Merge the release pull request
+      - name: Merge or replan the release pull request
+        id: merge
         if: steps.plan.outputs.version != ''
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           MERGE_TOKEN: ${{ github.token }}
           NUMBER: ${{ steps.pr.outputs.number }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          PREFIX: ${{ steps.plan.outputs.prefix }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BUMP: ${{ inputs.bump || 'auto' }}
         run: |
           sleep 30
+          cur_number="$NUMBER"
+          cur_branch="$BRANCH"
+          cur_version="$VERSION"
+          cur_pending=""
+          cur_pending_commit=""
           for attempt in $(seq 1 100); do
-            status="$(gh pr view "$NUMBER" --json state,mergeStateStatus --jq '.state + " " + .mergeStateStatus')"
+            status="$(gh pr view "$cur_number" --repo "$GITHUB_REPOSITORY" --json state,mergeStateStatus --jq '.state + " " + .mergeStateStatus')"
             case "$status" in
               MERGED*) break ;;
-              CLOSED*) echo "Release pull request #$NUMBER was closed without merging; run the workflow again." >&2; exit 1 ;;
-              *DIRTY*) echo "Release pull request #$NUMBER conflicts with the default branch; close it and run the workflow again." >&2; exit 1 ;;
-              *BEHIND*) gh pr update-branch "$NUMBER"; sleep 30; continue ;;
+              CLOSED*) echo "Release pull request #$cur_number was closed without merging; run the workflow again." >&2; exit 1 ;;
+              *DIRTY*|*BEHIND*)
+                echo "Base branch moved while #$cur_number was open ($status); replanning on latest origin/$BASE."
+                git fetch origin "$BASE" --tags
+                git checkout --detach "origin/$BASE"
+                plan="$(python tools/auto_release.py prepare --repo "$GITHUB_REPOSITORY" --bump "$BUMP")"
+                new_ver="$(echo "$plan" | python -c 'import json,sys; print(json.load(sys.stdin)["version"] or "")')"
+                pending_replan="$(echo "$plan" | python -c 'import json,sys; print(json.load(sys.stdin)["pending_tag"] or "")')"
+                pending_replan_sha="$(echo "$plan" | python -c 'import json,sys; print(json.load(sys.stdin).get("pending_commit") or "")')"
+                if [ -n "$pending_replan" ] || [ -z "$new_ver" ]; then
+                  gh pr close "$cur_number" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "Closed after base branch moved; re-evaluating pending release."
+                  cur_number=""
+                  cur_version=""
+                  cur_pending="$pending_replan"
+                  cur_pending_commit="$pending_replan_sha"
+                  break
+                fi
+                verify="$(python tools/auto_release.py get verify)"
+                if [ -n "$verify" ]; then bash -c "$verify"; fi
+                new_branch="release/$PREFIX$new_ver"
+                git fetch origin "$cur_branch"
+                lease_sha="$(git rev-parse "origin/$cur_branch" 2>/dev/null || echo "")"
+                if [ "$new_ver" != "$cur_version" ]; then
+                  gh pr close "$cur_number" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "Superseded by replanned release $PREFIX$new_ver."
+                  git checkout -B "$new_branch"
+                  git add -A
+                  git commit -m "release: $PREFIX$new_ver"
+                  git push origin "$new_branch"
+                  gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$new_branch" --title "release: $PREFIX$new_ver" \
+                    --body $'Automated release of '"$PREFIX$new_ver"$' (see the CHANGELOG). The workflow merges it once the required checks pass and then tags it.\n\n<!-- auto-release-workflow -->'
+                  cur_branch="$new_branch"
+                  cur_version="$new_ver"
+                  cur_number="$(gh pr view "$cur_branch" --repo "$GITHUB_REPOSITORY" --json number --jq .number)"
+                else
+                  git checkout -B "$cur_branch"
+                  git add -A
+                  git commit -m "release: $PREFIX$cur_version"
+                  if [ -n "$lease_sha" ]; then
+                    git push --force-with-lease="$cur_branch:$lease_sha" origin "$cur_branch"
+                  else
+                    git push origin "$cur_branch"
+                  fi
+                fi
+                sleep 30
+                continue
+                ;;
             esac
-            rc=0; checks="$(gh pr checks "$NUMBER" --required 2>&1)" || rc=$?
+            rc=0; checks="$(gh pr checks "$cur_number" --repo "$GITHUB_REPOSITORY" --required 2>&1)" || rc=$?
             if [ "$rc" -eq 0 ]; then
               # Merged with GITHUB_TOKEN, so the merge starts no workflows; Publish starts them.
-              GH_TOKEN="$MERGE_TOKEN" gh pr merge "$NUMBER" --merge --delete-branch && break
+              GH_TOKEN="$MERGE_TOKEN" gh pr merge "$cur_number" --repo "$GITHUB_REPOSITORY" --merge --delete-branch && break
             elif echo "$checks" | grep -qE $'\t(fail|cancel)'; then
-              echo "A required check failed on release pull request #$NUMBER:" >&2
+              echo "A required check failed on release pull request #$cur_number:" >&2
               echo "$checks" >&2
               exit 1
             fi
             sleep 20
           done
-          if [ "$(gh pr view "$NUMBER" --json state --jq .state)" != "MERGED" ]; then
-            echo "Release pull request #$NUMBER was not merged in time (checks pending, or held because RELEASE_TOKEN is missing):" >&2
-            gh pr checks "$NUMBER" --required >&2 || true
+          if [ -n "$cur_number" ] && [ "$(gh pr view "$cur_number" --repo "$GITHUB_REPOSITORY" --json state --jq .state)" != "MERGED" ]; then
+            echo "Release pull request #$cur_number was not merged in time (checks pending, or held because RELEASE_TOKEN is missing):" >&2
+            gh pr checks "$cur_number" --repo "$GITHUB_REPOSITORY" --required >&2 || true
             exit 1
           fi
+          echo "number=$cur_number" >> "$GITHUB_OUTPUT"
+          echo "version=$cur_version" >> "$GITHUB_OUTPUT"
+          echo "pending=$cur_pending" >> "$GITHUB_OUTPUT"
+          echo "pending_commit=$cur_pending_commit" >> "$GITHUB_OUTPUT"
       - name: Tag the release
-        if: steps.plan.outputs.version != '' || steps.plan.outputs.pending != ''
+        if: steps.merge.outputs.version != '' || steps.merge.outputs.pending != '' || steps.plan.outputs.pending != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.plan.outputs.prefix }}${{ steps.plan.outputs.version || steps.plan.outputs.pending }}
-          NUMBER: ${{ steps.pr.outputs.number }}
+          TAG: ${{ steps.plan.outputs.prefix }}${{ steps.merge.outputs.version || steps.merge.outputs.pending || steps.plan.outputs.pending }}
+          NUMBER: ${{ steps.merge.outputs.number }}
+          PENDING_COMMIT: ${{ steps.merge.outputs.pending_commit || steps.plan.outputs.pending_commit }}
         run: |
           git fetch origin --tags
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "Tag $TAG already exists."
             exit 0
           fi
-          # The release pull request's own merge commit (the branch may have moved since); a
-          # pending release was found on the commit this run checked out (HEAD).
           if [ -n "$NUMBER" ]; then
-            target="$(gh pr view "$NUMBER" --json mergeCommit --jq .mergeCommit.oid)"
+            target="$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json mergeCommit --jq .mergeCommit.oid)"
+          elif [ -n "$PENDING_COMMIT" ]; then
+            target="$PENDING_COMMIT"
           else
             target="$(git rev-parse HEAD)"
           fi
           git tag -a "$TAG" -m "Release $TAG" "$target"
           git push origin "$TAG"
       - name: Publish
-        if: steps.plan.outputs.version != '' || steps.plan.outputs.pending != ''
+        if: steps.merge.outputs.version != '' || steps.merge.outputs.pending != '' || steps.plan.outputs.pending != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.plan.outputs.prefix }}${{ steps.plan.outputs.version || steps.plan.outputs.pending }}
+          TAG: ${{ steps.plan.outputs.prefix }}${{ steps.merge.outputs.version || steps.merge.outputs.pending || steps.plan.outputs.pending }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
           # Tags pushed with GITHUB_TOKEN start no workflows: start each publish workflow here.
