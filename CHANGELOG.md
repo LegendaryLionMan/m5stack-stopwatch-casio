@@ -6,11 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v1.1.1] - 2026-12-17
+
 ### Changed
 - **Boilerplate Upgrade (`v1.7.2` → `v1.7.8`)**:
   - Synced managed tooling, host tests, workflows (`auto-release.yml`, `deps-check.yml`, `pages.yml`, `security-scan.yml`), skills, and docs from `legendarylionman-m5stack-stopwatch-boilerplate` `v1.7.8` (excluding optional `companion/index.html` because `companion_index` is `null` and starter 5-profile `firmware-selector.html` because Casio defines custom `m5stack-stopwatch` / `m5stack-stopwatch-bench` environments).
   - Added [`04. Documentation/WRITING-GUIDE.md`](04.%20Documentation/WRITING-GUIDE.md), [`VISUAL-GUIDE.md`](04.%20Documentation/VISUAL-GUIDE.md), [`GLOSSARY.md`](04.%20Documentation/GLOSSARY.md), and `tools/check_documentation.py` wired into `.github/workflows/verify.yml`.
   - Updated `.github/workflows/release.yml` with tag-SHA binding across `verify-tag`, `security-gate`, and `package-firmware`, and synced `05. Go-Live/RELEASE.md` and `AGENTS.md` with release-on-merge and OTA/Fresh Install safety flows.
+
+### Pull requests
+- chore(boilerplate): upgrade to stopwatch boilerplate v1.7.8 (#9)
 
 ## [v1.1.0] - 2026-12-16
 
