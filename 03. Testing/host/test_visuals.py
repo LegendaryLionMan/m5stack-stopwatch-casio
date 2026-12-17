@@ -51,6 +51,19 @@ class VisualTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "2 pages"):
                 check_owner_card._validate_pdf(pdf, False)
 
+    def test_badge_hostname_must_match_exactly(self):
+        original = visuals.read
+
+        def substituted(file):
+            text = original(file)
+            if file.name == "README.md":
+                return text.replace("img.shields.io/", "img-shields-io/")
+            return text
+
+        with patch.object(visuals, "read", substituted):
+            with self.assertRaisesRegex(ValueError, "for-the-badge"):
+                visuals.audit()
+
     def test_cross_platform_hashes(self):
         with tempfile.TemporaryDirectory() as temp:
             f = Path(temp) / "a.json"

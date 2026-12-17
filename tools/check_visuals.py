@@ -216,7 +216,7 @@ def audit(render_map=False, render_banner=False):
     md = read(ROOT / "README.md")
     first = re.match(r'\s*<(?:p|div) align="center">\s*<img src="([^"]+)"', md)
     require(first and asset(unquote(first[1])) == banner, "Open with the configured centered banner")
-    badges = re.findall(r'<img src="(https://img.shields.io/[^"]+)"', md)
+    badges = re.findall(r'<img src="(https://img\.shields\.io/[^"]+)"', md)
     require(badges and all("style=for-the-badge" in b for b in badges), "Use for-the-badge shields")
     require("Release v" + branding["version"] + '"' in md, "Stale README release badge")
     gallery = set(re.findall(r'<img src="(qa_screenshots/[^"]+\.png)"', md))
