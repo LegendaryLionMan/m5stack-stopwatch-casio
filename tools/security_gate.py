@@ -822,20 +822,96 @@ def _matches_waiver(finding: dict[str, Any], waiver: dict[str, Any]) -> bool:
     return bool(waiver.get("id") or waiver.get("rule") or waiver.get("path"))
 
 
-def generate_sbom(root: Path, profile: str) -> dict[str, Any]:
+def _resolve_sbom_version(root: Path, status: dict[str, Any], release_version: str | None = None) -> str:
+    if release_version and release_version.strip():
+        return release_version.strip().lstrip("v")
+    branding_path = root / "tools" / "branding.json"
+    if branding_path.is_file():
+        try:
+            branding = json.loads(branding_path.read_text(encoding="utf-8"))
+            ver = str(branding.get("version") or "").strip().lstrip("v")
+            if ver:
+                return ver
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    ver = str(status.get("version") or "").strip().lstrip("v")
+    return ver or "0.0.0"
+
+
+def _resolve_git_commit(root: Path, commit: str | None = None) -> str:
+    if commit and commit.strip():
+        return commit.strip()
+    if (root / ".git").exists():
+        try:
+            return subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ""
+
+
+def validate_cyclonedx_sbom(sbom: dict[str, Any], *, expected_version: str | None = None) -> list[str]:
+    errors: list[str] = []
+    if sbom.get("bomFormat") != "CycloneDX":
+        errors.append("bomFormat must be 'CycloneDX'")
+    if sbom.get("specVersion") != "1.5":
+        errors.append("specVersion must be '1.5'")
+    serial = str(sbom.get("serialNumber") or "")
+    if not serial.startswith("urn:uuid:"):
+        errors.append("serialNumber must be urn:uuid:...")
+    comp = (sbom.get("metadata") or {}).get("component") or {}
+    ver = str(comp.get("version") or "")
+    if not ver or ver == "0.0.0":
+        errors.append(f"metadata.component.version must be real release version, got {ver!r}")
+    if expected_version and ver != expected_version.lstrip("v"):
+        errors.append(f"SBOM version {ver!r} does not match expected {expected_version.lstrip('v')!r}")
+    if not isinstance(sbom.get("components"), list) or not sbom["components"]:
+        errors.append("SBOM components list must be non-empty")
+    return errors
+
+
+def generate_sbom(
+    root: Path,
+    profile: str,
+    *,
+    release_version: str | None = None,
+    commit_sha: str | None = None,
+) -> dict[str, Any]:
     """Generate a deterministic CycloneDX 1.5 JSON SBOM for WebApp or StopWatch repositories."""
+    root = Path(root).resolve()
     status_path = root / "project-status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.is_file() else {}
     app_name = str(status.get("slug") or status.get("name") or root.name)
+    app_version = _resolve_sbom_version(root, status, release_version=release_version)
+    resolved_sha = _resolve_git_commit(root, commit=commit_sha)
+
     components: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
 
-    def add_comp(name: str, version: str, ecosystem: str, purl: str | None = None) -> None:
+    def add_comp(
+        name: str,
+        version: str,
+        ecosystem: str,
+        purl: str | None = None,
+        *,
+        scope: str = "required",
+        layer: str = "runtime",
+    ) -> None:
         key = (ecosystem, name, version)
         if key in seen:
             return
         seen.add(key)
-        comp: dict[str, Any] = {"type": "library", "name": name, "version": version or "unpinned"}
+        comp: dict[str, Any] = {
+            "type": "library",
+            "name": name,
+            "version": version or "unpinned",
+            "scope": scope,
+            "properties": [
+                {"name": "stopwatch:ecosystem", "value": ecosystem},
+                {"name": "stopwatch:layer", "value": layer},
+            ],
+        }
         if purl:
             comp["purl"] = purl
         components.append(comp)
@@ -844,32 +920,41 @@ def generate_sbom(root: Path, profile: str) -> dict[str, Any]:
     if pyproject.is_file():
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
         proj = data.get("project") or {}
-        deps = list(proj.get("dependencies") or [])
-        for group_deps in (proj.get("optional-dependencies") or {}).values():
-            deps.extend(group_deps or [])
-        for spec in deps:
+        for spec in list(proj.get("dependencies") or []):
             m = re.match(r"^([A-Za-z0-9_.-]+)\s*(.*)$", str(spec).strip())
             if m:
                 pkg, ver = m.group(1), m.group(2).strip() or "unspecified"
-                add_comp(pkg, ver, "pypi", f"pkg:pypi/{pkg.lower()}")
+                add_comp(pkg, ver, "pypi", f"pkg:pypi/{pkg.lower()}", scope="required", layer="app")
+        for group_name, group_deps in (proj.get("optional-dependencies") or {}).items():
+            for spec in (group_deps or []):
+                m = re.match(r"^([A-Za-z0-9_.-]+)\s*(.*)$", str(spec).strip())
+                if m:
+                    pkg, ver = m.group(1), m.group(2).strip() or "unspecified"
+                    layer = "dev-ci" if group_name in {"dev", "test", "qa"} else "optional"
+                    scope = "excluded" if layer == "dev-ci" else "optional"
+                    add_comp(pkg, ver, "pypi", f"pkg:pypi/{pkg.lower()}", scope=scope, layer=layer)
 
     pio_ini = root / "platformio.ini"
     if pio_ini.is_file():
         dep_re = re.compile(r"^\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*@\s*([^\s;#]+)", re.MULTILINE)
         for m in dep_re.finditer(pio_ini.read_text(encoding="utf-8", errors="ignore")):
             pkg, ver = m.group(1), m.group(2)
-            add_comp(pkg, ver, "platformio", f"pkg:platformio/{pkg.lower()}@{ver}")
+            add_comp(pkg, ver, "platformio", f"pkg:platformio/{pkg.lower()}@{ver}", scope="required", layer="firmware")
 
     for pkg_json in sorted(root.rglob("package.json")):
         if any(part in SKIP_DIRS for part in pkg_json.parts):
             continue
+        rel_pos = pkg_json.relative_to(root).as_posix()
+        is_test_pkg = rel_pos.startswith("03. Testing/")
         try:
             pdata = json.loads(pkg_json.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
         for section in ("dependencies", "devDependencies"):
+            layer = "dev-ci" if (is_test_pkg or section == "devDependencies") else "app"
+            scope = "excluded" if layer == "dev-ci" else "required"
             for name, ver in (pdata.get(section) or {}).items():
-                add_comp(name, str(ver), "npm", f"pkg:npm/{name.replace('@', '%40')}@{str(ver).lstrip('^~')}")
+                add_comp(name, str(ver), "npm", f"pkg:npm/{name.replace('@', '%40')}@{str(ver).lstrip('^~')}", scope=scope, layer=layer)
 
     wf_dir = root / ".github" / "workflows"
     if wf_dir.is_dir():
@@ -877,16 +962,28 @@ def generate_sbom(root: Path, profile: str) -> dict[str, Any]:
         for wf in sorted(wf_dir.glob("*.y*ml")):
             for m in uses_re.finditer(wf.read_text(encoding="utf-8", errors="ignore")):
                 action, ref = m.group(1), m.group(2)
-                add_comp(action, ref, "github-actions", f"pkg:github/{action}@{ref}")
+                add_comp(action, ref, "github-actions", f"pkg:github/{action}@{ref}", scope="excluded", layer="dev-ci")
+
+    serial_seed = f"{app_name}:{profile}:{app_version}:{resolved_sha}"
+    comp_props = [{"name": "stopwatch:profile", "value": profile}]
+    if resolved_sha:
+        comp_props.append({"name": "stopwatch:commit_sha", "value": resolved_sha})
+    if release_version:
+        comp_props.append({"name": "stopwatch:release_tag", "value": release_version})
 
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
-        "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'{app_name}:{profile}')}",
+        "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, serial_seed)}",
         "version": 1,
         "metadata": {
             "timestamp": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "component": {"type": "application", "name": app_name, "version": str(status.get("version") or "0.0.0")},
+            "component": {
+                "type": "application",
+                "name": app_name,
+                "version": app_version,
+                "properties": comp_props,
+            },
         },
         "components": components,
     }
@@ -999,6 +1096,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="Write Markdown report to file")
     parser.add_argument("--json-out", type=Path, default=None, help="Write JSON report to file")
     parser.add_argument("--sbom-out", type=Path, default=None, help="Write CycloneDX 1.5 SBOM JSON")
+    parser.add_argument("--release-version", default=None, help="Optional release tag/version for SBOM metadata")
+    parser.add_argument("--commit", default=None, help="Optional commit SHA for SBOM metadata")
     args = parser.parse_args(argv)
 
     result = run_security_gate(args.root, profile=args.profile, fail_on=args.fail_on, offline=args.offline)
@@ -1010,7 +1109,16 @@ def main(argv: list[str] | None = None) -> int:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     if args.sbom_out:
-        sbom = generate_sbom(args.root.resolve(), args.profile)
+        sbom = generate_sbom(
+            args.root.resolve(),
+            args.profile,
+            release_version=args.release_version,
+            commit_sha=args.commit,
+        )
+        sbom_errors = validate_cyclonedx_sbom(sbom, expected_version=args.release_version)
+        if sbom_errors:
+            print("SBOM VALIDATION FAILED: " + "; ".join(sbom_errors), file=sys.stderr)
+            return 1
         args.sbom_out.parent.mkdir(parents=True, exist_ok=True)
         args.sbom_out.write_text(json.dumps(sbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 

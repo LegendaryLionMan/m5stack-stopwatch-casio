@@ -10,6 +10,8 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import boilerplate_upgrade
+import check_documentation
+import png_inspect
 import project
 import security_audit
 
@@ -56,24 +58,16 @@ ALLOWED_ROOT_DIRS = {
 
 
 def _read_png_meta(path: Path):
-    data = path.read_bytes()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a valid PNG"
-    pos = 8
-    ihdr = None
-    idat = bytearray()
-    while pos < len(data):
-        length = struct.unpack(">I", data[pos:pos + 4])[0]
-        kind = data[pos + 4:pos + 8]
-        payload = data[pos + 8:pos + 8 + length]
-        if kind == b"IHDR":
-            ihdr = struct.unpack(">IIBBBBB", payload)
-        elif kind == b"IDAT":
-            idat.extend(payload)
-        elif kind == b"IEND":
-            break
-        pos += 12 + length
-    assert ihdr is not None, f"Missing IHDR in {path}"
-    return ihdr, bytes(idat)
+    decoded = png_inspect.decode_png(path, decode_pixels=False)
+    return (
+        decoded.width,
+        decoded.height,
+        decoded.bit_depth,
+        decoded.color_type,
+        decoded.compression,
+        decoded.filter_method,
+        decoded.interlace,
+    ), b""
 
 
 def _status_json():
@@ -135,15 +129,10 @@ class HygieneTests(unittest.TestCase):
                 f"Expected one {prefix}*.png round capture in {qa_dir}, found {[m.name for m in matches]}",
             )
             path = matches[0]
-            (width, height, bit_depth, color_type, *_), idat = _read_png_meta(path)
             if mode == "full":
-                self.assertEqual((width, height, bit_depth, color_type), (468, 468, 8, 6), path.name)
-                raw = zlib.decompress(idat)
-                stride = 1 + width * 4
-                for x, y in ((0, 0), (467, 0), (0, 467), (467, 467)):
-                    alpha = raw[y * stride + 1 + x * 4 + 3]
-                    self.assertEqual(alpha, 0, f"{path.name} corner {(x, y)} must be transparent")
+                png_inspect.verify_round_rgba_png(path, size=468)
             else:
+                (width, height, bit_depth, color_type, *_), _ = _read_png_meta(path)
                 self.assertEqual((width, height, bit_depth), (468, 468, 8), path.name)
                 self.assertIn(color_type, (2, 6), path.name)
 
@@ -214,61 +203,7 @@ class HygieneTests(unittest.TestCase):
         self.assertIn("esp32-s3", topics)
 
     def test_markdown_internal_links_and_anchors_resolve(self):
-        skip = {".git", ".pio", "node_modules", ".venv", "venv", ".tmp"}
-        link_re = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-        heading_re = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
-
-        def github_slugs(md_path: Path) -> set[str]:
-            slugs: set[str] = set()
-            counts: dict[str, int] = {}
-            in_fence = False
-            for raw_line in md_path.read_text(encoding="utf-8").splitlines():
-                stripped = raw_line.strip()
-                if stripped.startswith("```"):
-                    in_fence = not in_fence
-                    continue
-                if in_fence:
-                    continue
-                m = heading_re.match(raw_line)
-                if not m:
-                    continue
-                text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", m.group(1))
-                text = re.sub(r"<[^>]+>", "", text).replace("`", "")
-                base = re.sub(r"[^\w\s-]", "", text.lower(), flags=re.UNICODE).strip().replace(" ", "-")
-                if not base:
-                    continue
-                n = counts.get(base, 0)
-                counts[base] = n + 1
-                slugs.add(base if n == 0 else f"{base}-{n}")
-            return slugs
-
-        slug_cache: dict[Path, set[str]] = {}
-        broken: list[str] = []
-        for md in ROOT.rglob("*.md"):
-            if any(part in skip for part in md.parts):
-                continue
-            in_fence = False
-            for lineno, line in enumerate(md.read_text(encoding="utf-8").splitlines(), start=1):
-                if line.strip().startswith("```"):
-                    in_fence = not in_fence
-                    continue
-                if in_fence:
-                    continue
-                line_no_code = re.sub(r"`[^`]+`", "", line)
-                for match in link_re.finditer(line_no_code):
-                    href = match.group(1).strip("<>")
-                    if href.startswith(("http://", "https://", "mailto:", "file://")):
-                        continue
-                    file_part, _, anchor = href.partition("#")
-                    target = md if not file_part else (md.parent / unquote(file_part)).resolve()
-                    if not target.exists():
-                        broken.append(f"{md.relative_to(ROOT)}:{lineno} -> missing {href}")
-                        continue
-                    if anchor and target.is_file() and target.suffix.lower() == ".md":
-                        if target not in slug_cache:
-                            slug_cache[target] = github_slugs(target)
-                        if anchor not in slug_cache[target]:
-                            broken.append(f"{md.relative_to(ROOT)}:{lineno} -> missing anchor #{anchor} in {target.name}")
+        broken = check_documentation.check_markdown_links(ROOT)
         self.assertEqual(broken, [], "Broken internal Markdown links:\n" + "\n".join(broken))
 
     def test_no_duplicate_legacy_layout_workflow(self):

@@ -209,12 +209,15 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/bench_hw.py",
                 "tools/build_pages_hub.py",
                 "tools/release_package.py",
+                "tools/flash_update.py",
+                "tools/png_inspect.py",
                 "tools/security_gate.py",
                 "tools/deps_check.py",
                 "tools/deps-policy.json",
                 "tools/auto_release.py",
                 "tools/release.json",
                 "tools/firmware_budget.py",
+                "tools/check_documentation.py",
                 "README.md",
                 "04. Documentation/header-banner.png",
                 "04. Documentation/USER_MANUAL.md",
@@ -222,6 +225,10 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "04. Documentation/BOILERPLATE-UPGRADES.md",
                 "04. Documentation/HARDWARE-PLAYBOOK.md",
                 "04. Documentation/STACK-REFERENCE.md",
+                "04. Documentation/WRITING-GUIDE.md",
+                "04. Documentation/VISUAL-GUIDE.md",
+                "04. Documentation/GLOSSARY.md",
+                "04. Documentation/firmware-selector.html",
                 ".gitattributes",
                 ".gitignore",
                 ".github/release.yml",
@@ -234,6 +241,7 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 ".github/workflows/release.yml",
                 ".github/workflows/pages.yml",
                 "03. Testing/host/test_hygiene.py",
+                "03. Testing/host/test_documentation.py",
                 "03. Testing/host/test_boilerplate_upgrade.py",
             ):
                 src = ROOT / rel
@@ -373,13 +381,21 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/project.py",
                 "tools/boilerplate_upgrade.py",
                 "tools/build_pages_hub.py",
+                "tools/flash_update.py",
+                "tools/png_inspect.py",
                 "tools/security_gate.py",
                 "tools/deps_check.py",
                 "tools/deps-policy.json",
                 "tools/auto_release.py",
                 "tools/release.json",
                 "tools/firmware_budget.py",
+                "tools/check_documentation.py",
+                "03. Testing/host/test_documentation.py",
                 "04. Documentation/STACK-REFERENCE.md",
+                "04. Documentation/WRITING-GUIDE.md",
+                "04. Documentation/VISUAL-GUIDE.md",
+                "04. Documentation/GLOSSARY.md",
+                "04. Documentation/firmware-selector.html",
                 ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
                 ".github/workflows/auto-release.yml",
                 ".github/workflows/security-scan.yml",
@@ -547,13 +563,21 @@ class BoilerplateUpgradeTests(unittest.TestCase):
                 "tools/project.py",
                 "tools/boilerplate_upgrade.py",
                 "tools/build_pages_hub.py",
+                "tools/flash_update.py",
+                "tools/png_inspect.py",
                 "tools/security_gate.py",
                 "tools/deps_check.py",
                 "tools/deps-policy.json",
                 "tools/auto_release.py",
                 "tools/release.json",
                 "tools/firmware_budget.py",
+                "tools/check_documentation.py",
+                "03. Testing/host/test_documentation.py",
                 "04. Documentation/STACK-REFERENCE.md",
+                "04. Documentation/WRITING-GUIDE.md",
+                "04. Documentation/VISUAL-GUIDE.md",
+                "04. Documentation/GLOSSARY.md",
+                "04. Documentation/firmware-selector.html",
                 ".github/ISSUE_TEMPLATE/boilerplate_learning.md",
                 ".github/workflows/auto-release.yml",
                 ".github/workflows/security-scan.yml",
@@ -692,3 +716,425 @@ class BoilerplateUpgradeTests(unittest.TestCase):
         )
         self.assertTrue(plan["enable_codeql"])
         self.assertEqual(plan["codeql_default_setup"], {"state": "configured", "query_suite": "default"})
+
+    def test_upgrade_with_clashing_sibling_tags_uses_boilerplate_namespace(self):
+        manifest = boilerplate_upgrade.load_manifest(ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            upstream = tmp_path / "upstream"
+            bare = tmp_path / "upstream.git"
+            derived = tmp_path / "derived"
+            upstream.mkdir()
+            _git(upstream, "init", "-b", "main")
+            _git(upstream, "config", "user.email", "test@example.com")
+            _git(upstream, "config", "user.name", "Test")
+            (upstream / "tools").mkdir()
+            (upstream / "tools" / "boilerplate-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (upstream / "tools" / "project.py").write_text("# v1.0.0\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            rev_v100 = _commit_all(upstream, "v1.0.0")
+            _git(upstream, "tag", "-a", "v1.0.0", "-m", "upstream v1.0.0")
+
+            shutil.copytree(upstream, derived)
+            _git(derived, "config", "user.email", "test@example.com")
+            _git(derived, "config", "user.name", "Test")
+            (derived / "project-status.json").write_text(
+                json.dumps({
+                    "name": "Sibling With Own Tags",
+                    "kind": "project",
+                    "stage": "05",
+                    "focus": "Ship",
+                    "template_revision": rev_v100,
+                    "boilerplate": {
+                        "repo": boilerplate_upgrade.DEFAULT_REPO,
+                        "version": "1.0.0",
+                        "revision": rev_v100,
+                        "synced_at": "2026-12-01",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            _commit_all(derived, "sibling own release v1.0.0")
+            sibling_v100_sha = _git(derived, "rev-parse", "HEAD")
+            _git(derived, "tag", "-fa", "v1.0.0", "-m", "sibling v1.0.0")
+
+            (upstream / "tools" / "project.py").write_text("# v1.1.0\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text(
+                "## [v1.1.0] - 2026-12-09\n\n### Upgrade notes for derived projects\n- Done\n\n"
+                "## [v1.0.0] - 2026-12-01\n- Init\n",
+                encoding="utf-8",
+            )
+            _commit_all(upstream, "v1.1.0")
+            _git(upstream, "tag", "-a", "v1.1.0", "-m", "upstream v1.1.0")
+            _git(tmp_path, "clone", "--bare", str(upstream), str(bare))
+
+            remote_url = bare.as_uri()
+            plan_res = boilerplate_upgrade.upgrade_plan(derived, remote_url=remote_url)
+            self.assertEqual(plan_res["from_ref"], rev_v100)
+            self.assertEqual(plan_res["to_ref"], "refs/boilerplate/tags/v1.1.0")
+
+            apply_res = boilerplate_upgrade.upgrade_apply(derived, remote_url=remote_url)
+            self.assertEqual(apply_res["conflicts"], [])
+            # Sibling's own v1.0.0 tag and remotes stay untouched.
+            self.assertEqual(_git(derived, "rev-parse", "v1.0.0^{commit}"), sibling_v100_sha)
+            self.assertEqual(_git(derived, "rev-parse", "refs/boilerplate/tags/v1.0.0^{commit}"), rev_v100)
+            self.assertEqual(_git(derived, "remote"), "")
+
+    def test_list_and_portuguese_lineage_read_adopt_and_upgrade(self):
+        manifest = boilerplate_upgrade.load_manifest(ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            upstream = tmp_path / "upstream"
+            bare = tmp_path / "upstream.git"
+            derived = tmp_path / "derived"
+            upstream.mkdir()
+            _git(upstream, "init", "-b", "main")
+            _git(upstream, "config", "user.email", "test@example.com")
+            _git(upstream, "config", "user.name", "Test")
+            (upstream / "tools").mkdir()
+            (upstream / "tools" / "boilerplate-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (upstream / "tools" / "project.py").write_text("# v1.0.0\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            rev_v100 = _commit_all(upstream, "v1.0.0")
+            _git(upstream, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
+
+            other_entry = {
+                "repositorio": "LegendaryLionMan/legendarylionman-webapp-boilerplate",
+                "versao": "v1.1.0",
+                "revisao": "f" * 40,
+            }
+            shutil.copytree(upstream, derived)
+            _git(derived, "config", "user.email", "test@example.com")
+            _git(derived, "config", "user.name", "Test")
+            (derived / "project-status.json").write_text(
+                json.dumps({
+                    "name": "Dual Boilerplate App",
+                    "kind": "project",
+                    "stage": "02",
+                    "focus": "Dual",
+                    "template_revision": rev_v100,
+                    "boilerplate": [
+                        other_entry,
+                        {
+                            "repositorio": "LegendaryLionMan/m5stack-stopwatch-template",
+                            "versao": "v1.0.0",
+                            "revisao": rev_v100,
+                            "sincronizado_em": "2026-12-01",
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            _commit_all(derived, "init dual")
+
+            loaded = project.read_status(derived)
+            self.assertEqual(loaded["name"], "Dual Boilerplate App")
+            info = boilerplate_upgrade.get_version_info(derived, offline=True)
+            self.assertEqual(info["current_version"], "1.0.0")
+            self.assertEqual(info["current_revision"], rev_v100)
+            self.assertTrue(info["stale_repo"])
+            self.assertTrue(info["non_standard_lineage"])
+            self.assertIn("Update boilerplate.repo", info["hint"])
+
+            # Upgrading preserves the other boilerplate entry untouched while normalizing StopWatch's entry.
+            (upstream / "tools" / "project.py").write_text("# v1.1.0\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.1.0] - 2026-12-09\n- Update\n## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            rev_v110 = _commit_all(upstream, "v1.1.0")
+            _git(upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
+            _git(tmp_path, "clone", "--bare", str(upstream), str(bare))
+
+            apply_res = boilerplate_upgrade.upgrade_apply(derived, remote_url=bare.as_uri())
+            self.assertEqual(apply_res["conflicts"], [])
+            saved = project.read_status(derived)
+            self.assertIsInstance(saved["boilerplate"], list)
+            self.assertEqual(saved["boilerplate"][0], other_entry)
+            self.assertEqual(saved["boilerplate"][1]["repo"], boilerplate_upgrade.DEFAULT_REPO)
+            self.assertEqual(saved["boilerplate"][1]["version"], "1.1.0")
+            self.assertEqual(saved["boilerplate"][1]["revision"], rev_v110)
+
+    def test_dotfiles_template_only_pending_merge_and_repair(self):
+        manifest = boilerplate_upgrade.load_manifest(ROOT)
+        self.assertEqual(boilerplate_upgrade.classify_path(".gitignore", manifest), "merge")
+        self.assertEqual(boilerplate_upgrade.classify_path(".github/workflows/fleet-check.yml", manifest), "template_only")
+        self.assertEqual(boilerplate_upgrade.classify_path("tools/release.json", manifest), "project_owned")
+        self.assertEqual(boilerplate_upgrade.classify_path("tools/deps-policy.json", manifest), "project_owned")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            upstream = tmp_path / "upstream"
+            bare = tmp_path / "upstream.git"
+            derived = tmp_path / "derived"
+            upstream.mkdir()
+            _git(upstream, "init", "-b", "main")
+            _git(upstream, "config", "user.email", "test@example.com")
+            _git(upstream, "config", "user.name", "Test")
+            (upstream / "tools").mkdir()
+            (upstream / ".github" / "workflows").mkdir(parents=True)
+            v1_manifest = {
+                "schema_version": 1,
+                "managed": ["tools/project.py"],
+                "merge": ["README.md"],
+                "project_owned": ["project-status.json", "tools/release.json"],
+            }
+            (upstream / "tools" / "boilerplate-manifest.json").write_text(json.dumps(v1_manifest), encoding="utf-8")
+            (upstream / "tools" / "project.py").write_text("# v1\n", encoding="utf-8")
+            (upstream / "tools" / "release.json").write_text('{"custom":"template"}\n', encoding="utf-8")
+            (upstream / "README.md").write_text("# Base v1\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            rev1 = _commit_all(upstream, "v1")
+            _git(upstream, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
+
+            shutil.copytree(upstream, derived)
+            _git(derived, "config", "user.email", "test@example.com")
+            _git(derived, "config", "user.name", "Test")
+            (derived / "project-status.json").write_text(json.dumps({
+                "name": "Partial Watch",
+                "kind": "project",
+                "stage": "02",
+                "focus": "Upgrade",
+                "template_revision": rev1,
+                "boilerplate": {"repo": boilerplate_upgrade.DEFAULT_REPO, "version": "1.0.0", "revision": rev1, "synced_at": "2026-12-01"},
+            }), encoding="utf-8")
+            (derived / "tools" / "release.json").write_text('{"custom":"owned"}\n', encoding="utf-8")
+            _commit_all(derived, "derived init")
+
+            # Upstream v1.1.0 adds a new managed tool & workflow while modifying template-only fleet-check.yml
+            v2_manifest = {
+                "schema_version": 1,
+                "managed": ["tools/project.py", "tools/security_gate.py", ".github/workflows/security-scan.yml"],
+                "merge": ["README.md"],
+                "project_owned": ["project-status.json", "tools/release.json"],
+                "template_only": [".github/workflows/fleet-check.yml"],
+            }
+            (upstream / "tools" / "boilerplate-manifest.json").write_text(json.dumps(v2_manifest), encoding="utf-8")
+            (upstream / "tools" / "project.py").write_text("# v2\n", encoding="utf-8")
+            (upstream / "tools" / "security_gate.py").write_text("# new managed tool\n", encoding="utf-8")
+            (upstream / ".github" / "workflows" / "security-scan.yml").write_text("name: Sec\n", encoding="utf-8")
+            (upstream / ".github" / "workflows" / "fleet-check.yml").write_text("name: Fleet\n", encoding="utf-8")
+            (upstream / "tools" / "release.json").write_text('{"custom":"changed-upstream"}\n', encoding="utf-8")
+            (upstream / "README.md").write_text("# Base v2\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.1.0] - 2026-12-09\n- v2\n## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            rev2 = _commit_all(upstream, "v2")
+            _git(upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
+            _git(tmp_path, "clone", "--bare", str(upstream), str(bare))
+
+            url = bare.as_uri()
+            partial = boilerplate_upgrade.upgrade_apply(derived, remote_url=url, managed_only=True)
+            self.assertEqual(partial["conflicts"], [])
+            self.assertTrue((derived / "tools" / "security_gate.py").is_file())
+            self.assertTrue((derived / ".github" / "workflows" / "security-scan.yml").is_file())
+            self.assertFalse((derived / ".github" / "workflows" / "fleet-check.yml").exists())
+            self.assertIn("owned", (derived / "tools" / "release.json").read_text(encoding="utf-8"))
+            st_partial = project.read_status(derived)
+            self.assertEqual(st_partial["boilerplate"]["version"], "1.0.0")
+            self.assertEqual(st_partial["boilerplate"]["pending_target_version"], "1.1.0")
+            self.assertIn("README.md", st_partial["boilerplate"]["pending_merge_paths"])
+            _commit_all(derived, "managed only commit")
+
+            # Completing full upgrade applies deferred merge paths idempotently and clears pending markers!
+            full = boilerplate_upgrade.upgrade_apply(derived, remote_url=url, managed_only=False)
+            self.assertEqual(full["conflicts"], [])
+            self.assertEqual((derived / "README.md").read_text(encoding="utf-8"), "# Base v2\n")
+            st_full = project.read_status(derived)
+            self.assertEqual(st_full["boilerplate"]["version"], "1.1.0")
+            self.assertEqual(st_full["boilerplate"]["revision"], rev2)
+            self.assertNotIn("pending_merge_paths", st_full["boilerplate"])
+
+            # Repair restores a deleted managed file cleanly
+            (derived / "tools" / "security_gate.py").unlink()
+            rep = boilerplate_upgrade.repair_boilerplate(derived, remote_url=url)
+            self.assertIn("tools/security_gate.py", rep["restored"])
+            self.assertTrue((derived / "tools" / "security_gate.py").is_file())
+
+    def test_atomic_locks_lease_checks_and_scoped_github_unlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_root = Path(tmp)
+            l1 = project.acquire_lock(temp_root, owner="worker", note="task 1", ttl_minutes=30)
+            self.assertTrue(l1["lease_id"])
+            # Identical worker name must NOT clobber active lock!
+            with self.assertRaisesRegex(ValueError, "Blocked"):
+                project.acquire_lock(temp_root, owner="worker", note="task 2")
+            # Renewal works only with matching lease_id & owner
+            renewed = project.acquire_lock(temp_root, owner="worker", lease_id=l1["lease_id"], renew=True, ttl_minutes=60)
+            self.assertEqual(renewed["lease_id"], l1["lease_id"])
+            with self.assertRaisesRegex(ValueError, "held by worker"):
+                project.release_lock(temp_root, owner="other-worker")
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                project.release_lock(temp_root, lease_id="wrong-lease")
+            self.assertTrue(project.release_lock(temp_root, owner="worker", lease_id=l1["lease_id"])["released"])
+
+            # Scoped GitHub unlock closes ONLY stored issue #41, leaving #42 open
+            closed_nums = []
+            def fake_subproc(cmd, **_kw):
+                if cmd[:3] == ["gh", "issue", "close"]:
+                    closed_nums.append(int(cmd[3]))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with (
+                mock.patch.object(project.subprocess, "run", side_effect=fake_subproc),
+                mock.patch.object(project.subprocess, "check_output", return_value="https://github.com/o/r/issues/41\n"),
+                mock.patch.object(project, "_resolve_github_slug", return_value="o/r"),
+            ):
+                gh_lock = project.acquire_lock(temp_root, owner="worker", github=True)
+                self.assertEqual(gh_lock["github_issue_number"], 41)
+                res = project.release_lock(temp_root, owner="worker", lease_id=gh_lock["lease_id"], github=True)
+                self.assertEqual(res["closed_issues"], [41])
+                self.assertEqual(closed_nums, [41])
+
+            # Failed GitHub close keeps lock + retry metadata
+            with (
+                mock.patch.object(project.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, "", ""), subprocess.CalledProcessError(1, "gh")]),
+                mock.patch.object(project.subprocess, "check_output", return_value="https://github.com/o/r/issues/55\n"),
+                mock.patch.object(project, "_resolve_github_slug", return_value="o/r"),
+            ):
+                gh_lock2 = project.acquire_lock(temp_root, owner="worker", github=True)
+                with self.assertRaisesRegex(ValueError, "retained for retry"):
+                    project.release_lock(temp_root, owner="worker", lease_id=gh_lock2["lease_id"], github=True)
+                retained = project.read_lock(project.lock_file_path(temp_root))
+                self.assertTrue(retained["pending_github_close"])
+                self.assertEqual(retained["github_issue_number"], 55)
+
+    def test_pilot_manifest_preserves_custom_paths_glossary_local_and_second_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_root = Path(tmp)
+            upstream = temp_root / "upstream"
+            derived = temp_root / "derived"
+            bare = temp_root / "upstream.git"
+
+            upstream.mkdir()
+            _git(upstream, "init", "-b", "main")
+            _git(upstream, "config", "user.email", "test@example.com")
+            _git(upstream, "config", "user.name", "Test")
+            manifest = {
+                "schema_version": 1,
+                "boilerplate_repo": boilerplate_upgrade.DEFAULT_REPO,
+                "managed": ["04. Documentation/WRITING-GUIDE.md", "tools/check_documentation.py"],
+                "merge": ["README.md", "04. Documentation/firmware-selector.html"],
+                "project_owned": ["project-status.json", "04. Documentation/GLOSSARY-LOCAL.md"],
+            }
+            (upstream / "tools").mkdir()
+            (upstream / "04. Documentation").mkdir()
+            (upstream / "tools" / "boilerplate-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (upstream / "tools" / "check_documentation.py").write_text("V = 1\n", encoding="utf-8")
+            (upstream / "04. Documentation" / "WRITING-GUIDE.md").write_text("# Guide v1\n", encoding="utf-8")
+            (upstream / "04. Documentation" / "firmware-selector.html").write_text("<h1>Selector v1</h1>\n", encoding="utf-8")
+            (upstream / "04. Documentation" / "GLOSSARY-LOCAL.md").write_text("# upstream template note\n", encoding="utf-8")
+            (upstream / "README.md").write_text("# App v1\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            (upstream / "project-status.json").write_text('{"kind":"template","name":"B","stage":"03","focus":"f"}', encoding="utf-8")
+            rev1 = _commit_all(upstream, "v1.0.0")
+            _git(upstream, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
+
+            shutil.copytree(upstream, derived)
+            _git(derived, "config", "user.email", "test@example.com")
+            _git(derived, "config", "user.name", "Test")
+            project.write_status(derived, {
+                "name": "Custom Watch",
+                "kind": "project",
+                "stage": "02",
+                "focus": "Build",
+                "companion_index": None,
+                "quick_reference": "custom/qrc.html",
+                "boilerplate": {
+                    "repo": boilerplate_upgrade.DEFAULT_REPO,
+                    "version": "1.0.0",
+                    "revision": rev1,
+                    "synced_at": "2026-12-10",
+                },
+            })
+            (derived / "04. Documentation" / "GLOSSARY-LOCAL.md").write_text("# Local Watch Terms\n", encoding="utf-8")
+            _commit_all(derived, "custom baseline")
+
+            # Upstream v1.1.0 updates guide, checker, and selector
+            (upstream / "tools" / "check_documentation.py").write_text("V = 2\n", encoding="utf-8")
+            (upstream / "04. Documentation" / "WRITING-GUIDE.md").write_text("# Guide v2\n", encoding="utf-8")
+            (upstream / "04. Documentation" / "firmware-selector.html").write_text("<h1>Selector v2</h1>\n", encoding="utf-8")
+            (upstream / "04. Documentation" / "GLOSSARY-LOCAL.md").write_text("# OVERWRITTEN?\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text(
+                "## [v1.1.0] - 2026-12-17\n### Upgrade notes for derived projects\n- Run `check_documentation.py`.\n\n## [v1.0.0] - 2026-12-01\n- Init\n",
+                encoding="utf-8",
+            )
+            rev2 = _commit_all(upstream, "v1.1.0")
+            _git(upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
+            _git(temp_root, "clone", "--bare", str(upstream), str(bare))
+
+            res1 = boilerplate_upgrade.upgrade_apply(derived, remote_url=bare.as_uri(), managed_only=False)
+            self.assertEqual(res1["conflicts"], [])
+            self.assertEqual((derived / "04. Documentation" / "WRITING-GUIDE.md").read_text(encoding="utf-8"), "# Guide v2\n")
+            self.assertEqual((derived / "04. Documentation" / "firmware-selector.html").read_text(encoding="utf-8"), "<h1>Selector v2</h1>\n")
+            self.assertEqual((derived / "04. Documentation" / "GLOSSARY-LOCAL.md").read_text(encoding="utf-8"), "# Local Watch Terms\n")
+            st = project.read_status(derived)
+            self.assertEqual(st["companion_index"], None)
+            self.assertEqual(st["quick_reference"], "custom/qrc.html")
+            self.assertEqual(st["boilerplate"]["revision"], rev2)
+            _commit_all(derived, "upgraded to v1.1.0")
+
+            # Second upgrade run when already at latest produces no unexpected edits
+            plan2 = boilerplate_upgrade.upgrade_plan(derived, remote_url=bare.as_uri())
+            self.assertEqual(plan2["changes"]["managed"], [])
+            self.assertEqual(plan2["changes"]["merge"], [])
+
+    def test_upgrade_apply_skips_absent_optional_merge_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_root = Path(tmp)
+            upstream = temp_root / "upstream"
+            derived = temp_root / "derived"
+            bare = temp_root / "upstream.git"
+
+            upstream.mkdir()
+            _git(upstream, "init", "-b", "main")
+            _git(upstream, "config", "user.email", "test@example.com")
+            _git(upstream, "config", "user.name", "Test")
+            manifest = {
+                "schema_version": 1,
+                "boilerplate_repo": boilerplate_upgrade.DEFAULT_REPO,
+                "managed": ["tools/tool.py"],
+                "merge": ["companion/index.html"],
+                "project_owned": ["project-status.json"],
+            }
+            (upstream / "tools").mkdir()
+            (upstream / "companion").mkdir()
+            (upstream / "tools" / "boilerplate-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (upstream / "tools" / "tool.py").write_text("V = 1\n", encoding="utf-8")
+            (upstream / "companion" / "index.html").write_text("<p>v1</p>\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text("## [v1.0.0] - 2026-12-01\n- Init\n", encoding="utf-8")
+            (upstream / "project-status.json").write_text('{"kind":"template","name":"B","stage":"03","focus":"f"}', encoding="utf-8")
+            rev1 = _commit_all(upstream, "v1.0.0")
+            _git(upstream, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
+
+            shutil.copytree(upstream, derived)
+            _git(derived, "config", "user.email", "test@example.com")
+            _git(derived, "config", "user.name", "Test")
+            (derived / "companion" / "index.html").unlink()
+            (derived / "companion").rmdir()
+            project.write_status(derived, {
+                "name": "Casio Style",
+                "kind": "project",
+                "stage": "05",
+                "focus": "Shipped",
+                "companion_index": None,
+                "boilerplate": {
+                    "repo": boilerplate_upgrade.DEFAULT_REPO,
+                    "version": "1.0.0",
+                    "revision": rev1,
+                    "synced_at": "2026-12-10",
+                },
+            })
+            _commit_all(derived, "derived omits companion")
+
+            (upstream / "tools" / "tool.py").write_text("V = 2\n", encoding="utf-8")
+            (upstream / "companion" / "index.html").write_text("<p>v2</p>\n", encoding="utf-8")
+            (upstream / "CHANGELOG.md").write_text(
+                "## [v1.1.0] - 2026-12-17\n### Upgrade notes for derived projects\n- Updated.\n\n## [v1.0.0] - 2026-12-01\n- Init\n",
+                encoding="utf-8",
+            )
+            rev2 = _commit_all(upstream, "v1.1.0")
+            _git(upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
+            _git(temp_root, "clone", "--bare", str(upstream), str(bare))
+
+            res = boilerplate_upgrade.upgrade_apply(derived, remote_url=bare.as_uri())
+            self.assertEqual(res["conflicts"], [])
+            self.assertEqual(res["skipped_absent_local"], ["companion/index.html"])
+            self.assertFalse((derived / "companion").exists())
+            self.assertEqual((derived / "tools" / "tool.py").read_text(encoding="utf-8"), "V = 2\n")
+            self.assertEqual(project.read_status(derived)["boilerplate"]["revision"], rev2)

@@ -33,6 +33,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import lvgl_replay  # noqa: E402
+import png_inspect  # noqa: E402
 
 ROOT = TOOLS_DIR.parent
 QA_DIR = ROOT / "qa_screenshots"
@@ -58,6 +59,13 @@ SERIAL_MOCK_JS = """(() => {
     charging: true,
     freeDramBytes: 41000,
     freePsramBytes: 8386215,
+    psramBytes: 8388608,
+    panelWidth: 468,
+    panelHeight: 468,
+    displayFallback: false,
+    touchCapable: true,
+    profile: "setup-ap",
+    boardRev: "C152",
   };
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -186,34 +194,7 @@ def _write_round_rgba_png(path: Path, rgba_bytes: bytes, size: int = 468) -> Non
 
 
 def _verify_round_rgba_png(path: Path) -> None:
-    data = path.read_bytes()
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError(f"{path} is not a PNG file")
-    pos = 8
-    ihdr = None
-    idat = bytearray()
-    while pos < len(data):
-        length = struct.unpack(">I", data[pos:pos + 4])[0]
-        kind = data[pos + 4:pos + 8]
-        payload = data[pos + 8:pos + 8 + length]
-        if kind == b"IHDR":
-            ihdr = struct.unpack(">IIBBBBB", payload)
-        elif kind == b"IDAT":
-            idat.extend(payload)
-        elif kind == b"IEND":
-            break
-        pos += 12 + length
-    if ihdr is None:
-        raise ValueError(f"Missing IHDR in {path}")
-    width, height, bit_depth, color_type, *_ = ihdr
-    if (width, height, bit_depth, color_type) != (468, 468, 8, 6):
-        raise ValueError(f"{path} must be 468x468 8-bit RGBA, got {(width, height, bit_depth, color_type)}")
-    raw = zlib.decompress(bytes(idat))
-    stride = 1 + width * 4
-    for x, y in ((0, 0), (467, 0), (0, 467), (467, 467)):
-        offset = y * stride + 1 + x * 4
-        if raw[offset + 3] != 0:
-            raise ValueError(f"{path} corner {(x, y)} is not transparent (alpha={raw[offset + 3]})")
+    png_inspect.verify_round_rgba_png(path, size=468)
 
 
 def _assert_layout_hygiene(page: Page, label: str) -> None:
@@ -223,19 +204,21 @@ def _assert_layout_hygiene(page: Page, label: str) -> None:
     undersized = page.evaluate(
         """() => {
             const bad = [];
-            document.querySelectorAll('button').forEach((el) => {
+            document.querySelectorAll('button, a[href], input, select, summary').forEach((el) => {
                 const style = getComputedStyle(el);
                 if (style.display === 'none' || style.visibility === 'hidden') return;
+                if (el.closest('[hidden]')) return;
                 const r = el.getBoundingClientRect();
                 if (r.width === 0 || r.height === 0) return;
                 if (r.width < 43.5 || r.height < 43.5) {
-                    bad.push(`${el.id || el.textContent.trim()}:${Math.round(r.width)}x${Math.round(r.height)}`);
+                    const desc = el.id || el.getAttribute('aria-label') || el.textContent.trim() || el.tagName.toLowerCase();
+                    bad.push(`${el.tagName.toLowerCase()}:${desc}:${Math.round(r.width)}x${Math.round(r.height)}`);
                 }
             });
             return bad;
         }"""
     )
-    assert not undersized, f"{label}: undersized primary tap targets (<44px): {undersized}"
+    assert not undersized, f"{label}: undersized interactive tap targets (<44px): {undersized}"
 
 
 def capture_all(*, lvgl_dir: Path | None = None, out_dir: Path = QA_DIR, skip_dials: bool = False) -> int:
@@ -282,15 +265,73 @@ def capture_all(*, lvgl_dir: Path | None = None, out_dir: Path = QA_DIR, skip_di
                     _verify_round_rgba_png(dst)
                 ctx.close()
 
-            # 4. Printable Quick Reference Card (1120x850 @ 1x)
-            ctx = browser.new_context(viewport={"width": 1120, "height": 850}, device_scale_factor=1)
-            page = ctx.new_page()
-            _wire_errors(page, "quick-reference")
-            page.goto(f"{base_url}/quick-reference.html", wait_until="load")
-            page.wait_for_timeout(150)
-            _assert_layout_hygiene(page, "quick-reference")
-            page.screenshot(path=str(out_dir / "04_quick_reference.png"))
-            ctx.close()
+            # 4. Printable Quick Reference Card (1120x850 @ 1x + multi-viewport sweep)
+            for vw, vh in ((360, 800), (390, 844), (768, 1024), (1024, 768), (1120, 850), (1440, 900)):
+                ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=1)
+                page = ctx.new_page()
+                _wire_errors(page, f"quick-reference-{vw}")
+                page.goto(f"{base_url}/quick-reference.html", wait_until="load")
+                page.wait_for_timeout(100)
+                _assert_layout_hygiene(page, f"quick-reference-{vw}")
+                if (vw, vh) == (1120, 850):
+                    page.screenshot(path=str(out_dir / "04_quick_reference.png"))
+                ctx.close()
+
+            # 4b. Companion multi-viewport sweep (disconnected + connected: 360/390/768/1024/1440)
+            for vw, vh in ((360, 800), (768, 1024), (1024, 768), (1440, 900)):
+                ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=1)
+                page = ctx.new_page()
+                _wire_errors(page, f"companion-sweep-{vw}")
+                page.add_init_script(SERIAL_MOCK_JS)
+                page.goto(f"{base_url}/companion/index.html", wait_until="load")
+                _assert_layout_hygiene(page, f"companion-disconnected-{vw}")
+                page.click("#connect")
+                expect(page.locator("#status")).to_have_text("Watch connected.")
+                _assert_layout_hygiene(page, f"companion-connected-{vw}")
+                ctx.close()
+
+            # 4c. Offline Firmware Selector sweep (360/390/768/1024/1440, light+dark, focus, reduced motion, 0 external requests)
+            selector_file = ROOT / "04. Documentation" / "firmware-selector.html"
+            if selector_file.is_file():
+                for idx, (vw, vh) in enumerate(((360, 800), (390, 844), (768, 1024), (1024, 768), (1440, 900))):
+                    scheme = "dark" if idx % 2 == 1 else "light"
+                    reduced = "reduce" if idx == 0 else "no-preference"
+                    ctx = browser.new_context(
+                        viewport={"width": vw, "height": vh},
+                        device_scale_factor=1,
+                        color_scheme=scheme,
+                        reduced_motion=reduced,
+                    )
+                    page = ctx.new_page()
+                    _wire_errors(page, f"firmware-selector-{vw}")
+                    external_reqs: list[str] = []
+                    page.on(
+                        "request",
+                        lambda req, ext=external_reqs: ext.append(req.url)
+                        if not req.url.startswith((base_url, "data:", "blob:"))
+                        else None,
+                    )
+                    page.goto(f"{base_url}/04.%20Documentation/firmware-selector.html", wait_until="load")
+                    _assert_layout_hygiene(page, f"firmware-selector-{vw}")
+                    assert not external_reqs, f"firmware-selector-{vw}: external HTTP requests: {external_reqs}"
+                    if vw == 390:
+                        page.keyboard.press("Tab")
+                        focused_tag = page.evaluate("document.activeElement?.tagName")
+                        assert focused_tag in {"A", "INPUT", "BUTTON"}, f"Unexpected Tab focus target: {focused_tag}"
+                        for box_id, expected_env in (
+                            ("#need-touch", "m5stack-stopwatch-lvgl"),
+                            ("#need-power", "m5stack-stopwatch-power"),
+                            ("#need-usb", "m5stack-stopwatch-setup"),
+                            ("#need-ap", "m5stack-stopwatch-setup-ap"),
+                        ):
+                            page.click("#reset-needs")
+                            page.click(box_id)
+                            expect(page.locator("#rec-env")).to_have_text(expected_env)
+                        page.click("#need-touch")
+                        expect(page.locator("#rec-warning")).to_be_visible()
+                        page.click("#reset-needs")
+                        expect(page.locator("#rec-env")).to_have_text("m5stack-stopwatch")
+                    ctx.close()
 
             # 5. Setup Companion Mobile (390x844 @ 2x, mocked connected watch)
             ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)

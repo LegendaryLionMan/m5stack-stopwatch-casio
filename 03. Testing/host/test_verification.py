@@ -37,6 +37,27 @@ class VerificationTests(unittest.TestCase):
             self.assertIn(["pio", "run", "-e", target], commands)
         embedded.assert_called_once()
 
+    def test_verify_continues_independent_checks_when_pio_missing(self):
+        commands = []
+
+        def fake_run(command):
+            commands.append(command)
+
+        with (
+            patch.object(project, "check"),
+            patch.object(project.shutil, "which", side_effect=lambda name: None if name in {"pio", "platformio"} else name),
+            patch.object(project, "run", side_effect=fake_run),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "native timer tests"),
+        ):
+            project.verify(False, {"setup"})
+
+        self.assertIn([sys.executable, "tools/security_audit.py"], commands)
+        self.assertTrue(any("tools/security_gate.py" in c for c in commands))
+        self.assertTrue(any("HOST_TESTS" in str(c) or "03. Testing/host" in c for c in commands))
+        self.assertIn([sys.executable, "tools/check_owner_card.py"], commands)
+        self.assertIn(["node", "--test", "03. Testing/companion/companion.test.cjs"], commands)
+
     def test_success_without_dom_output_reports_browser_failure(self):
         result = subprocess.CompletedProcess([], 0, "", "")
         with (

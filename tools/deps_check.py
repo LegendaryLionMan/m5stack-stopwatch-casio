@@ -66,6 +66,17 @@ def should_open_pr(policy: dict[str, Any], *, input_open_pr: bool = False, env: 
     return bool(policy.get("auto_pr", False))
 
 
+def _is_prerelease(version: str | None) -> bool:
+    if not version:
+        return False
+    text = str(version).strip()
+    if re.search(r"-(?:alpha|beta|rc|dev|pre)", text, re.IGNORECASE):
+        return True
+    if re.search(r"\d+(?:a|b|rc|dev)\d*$", text, re.IGNORECASE):
+        return True
+    return False
+
+
 def _parse_ver_tuple(text: str) -> tuple[int, int, int] | None:
     m = _SEMVER_PREFIX_RE.search(str(text).strip())
     if not m:
@@ -171,7 +182,9 @@ def _lookup_latest(dep: dict[str, Any], today: dt.date) -> dict[str, Any]:
             files = (data.get("releases") or {}).get(latest or "", [])
             ts = files[0].get("upload_time_iso_8601") if files else None
             lic = info.get("license_expression") or info.get("license") or ""
-            return {"latest": latest, "age_days": _age_days(ts, today), "license": str(lic).splitlines()[0][:60]}
+            lic_lines = str(lic).splitlines()
+            lic_summary = lic_lines[0][:60] if lic_lines else ""
+            return {"latest": latest, "age_days": _age_days(ts, today), "license": lic_summary}
     elif eco == "npm":
         data = _fetch_json(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='')}")
         if data:
@@ -213,19 +226,24 @@ def evaluate_dependencies(
 
     for dep in parse_dependencies(root, profile):
         meta = {"latest": None, "age_days": None, "license": ""} if offline else fetcher(dep, now_day)
-        bump = "offline" if offline else classify_bump(dep["spec"], meta.get("latest"))
+        latest = meta.get("latest")
+        bump = "offline" if offline else ("prerelease" if _is_prerelease(latest) else classify_bump(dep["spec"], latest))
         lic = str(meta.get("license") or "")
         lic_ok = not (lic and lic.lower() in disallowed)
         age = meta.get("age_days")
-        cooldown_ok = True if age is None else age >= cooldown
+        cooldown_ok = (age is not None) and (age >= cooldown)
         is_ignored = dep["name"].lower() in ignored
+        supported_edit_ecosystem = (
+            (dep["ecosystem"] == "platformio" and dep["source"] == "platformio.ini")
+            or (dep["ecosystem"] == "pypi" and dep["name"] == "platformio" and dep["source"].startswith(".github/workflows/"))
+        )
         safe_update = (
             not offline
             and not is_ignored
             and lic_ok
             and cooldown_ok
             and bump in {"patch", "minor"}
-            and dep["ecosystem"] in {"pypi", "npm", "platformio"}
+            and supported_edit_ecosystem
         )
         row = {
             **dep,

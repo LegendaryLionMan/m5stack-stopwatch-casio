@@ -31,6 +31,10 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ -n "$INPUT_TAG" ]; then
+            if [ "$REF_TYPE" = "tag" ] && [ "$INPUT_TAG" != "$REF_NAME" ]; then
+              echo "::error::Tag input ($INPUT_TAG) differs from workflow ref ($REF_NAME)."
+              exit 1
+            fi
             TAG="$INPUT_TAG"
           elif [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
@@ -46,9 +50,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
-      - name: Pin the commit
+      - name: Pin the commit & reject mismatched branch dispatch
         id: sha
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          EVENT_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag_sha="$(git rev-parse HEAD)"
+          if [ "$tag_sha" != "$EVENT_SHA" ]; then
+            echo "::error::Tag $TAG points to $tag_sha, but workflow was dispatched on $REF_NAME ($EVENT_SHA). Run on tag $TAG instead."
+            exit 1
+          fi
+          echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -59,9 +73,10 @@ jobs:
       - name: Run host tests & offline security gate on tagged commit
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ steps.sha.outputs.sha }}
         run: |
           python -m unittest discover -s "03. Testing/host" -p "test_*.py" -v
-          python tools/security_gate.py --profile stopwatch --offline --fail-on high
+          python tools/security_gate.py --profile stopwatch --offline --fail-on high --release-version "$TAG" --commit "$SHA"
           mkdir -p .tmp
           python tools/auto_release.py notes "$TAG" > .tmp/notes.md
       - uses: actions/upload-artifact@v7
@@ -75,6 +90,7 @@ jobs:
     needs: verify-tag
     uses: ./.github/workflows/security-scan.yml
     with:
+      version: ${{ needs.verify-tag.outputs.tag }}
       profile: stopwatch
       fail_on: high
       upload_sbom: true
@@ -84,6 +100,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Verify security-gate scanned the exact tag commit
+        env:
+          EXPECTED_SHA: ${{ needs.verify-tag.outputs.sha }}
+          SCANNED_SHA: ${{ needs.security-gate.outputs.commit_sha }}
+        run: |
+          if [ "$SCANNED_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::security-gate scanned $SCANNED_SHA instead of expected $EXPECTED_SHA."
+            exit 1
+          fi
       - name: Resolve and validate release tag
         id: tag
         env:

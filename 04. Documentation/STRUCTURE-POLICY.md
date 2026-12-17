@@ -27,11 +27,11 @@ This policy keeps **M5Stack StopWatch** repositories organized when multiple hum
 ├── 01. Planning/                       # PLAN.md, IDEAS.md & PROJECT-REVIEW.md
 ├── 02. Implementation/                 # README.md, MODULES.md & firmware/ (portable core + board adapters)
 ├── 03. Testing/                        # TESTING.md, BUG_REPORT.md, native/, host/ & companion/
-├── 04. Documentation/                  # header-banner.png, USER_MANUAL.md, HARDWARE-PLAYBOOK.md, BOILERPLATE-UPGRADES.md, PROJECTS.md, DEVELOPMENT.md, GIT-WORKFLOW.md, M5STACK-ECOSYSTEM.md, SKILLS.md, STRUCTURE-POLICY.md
+├── 04. Documentation/                  # header-banner.png, USER_MANUAL.md, HARDWARE-PLAYBOOK.md, STACK-REFERENCE.md, BOILERPLATE-UPGRADES.md, PROJECTS.md, DEVELOPMENT.md, GIT-WORKFLOW.md, M5STACK-ECOSYSTEM.md, SKILLS.md, WRITING-GUIDE.md, VISUAL-GUIDE.md, GLOSSARY.md, firmware-selector.html, STRUCTURE-POLICY.md (plus optional project-owned GLOSSARY-LOCAL.md)
 ├── 05. Go-Live/                        # RELEASE.md (firmware packaging, SemVer & GitHub Release checklist)
 │
 ├── companion/                          # Single-source HTML setup companion (Web Serial & hotspot AP)
-├── tools/                              # project.py, render_branding.py, branding.json, qa_capture.py, bench_hw.py, release_package.py, boilerplate_upgrade.py, boilerplate-manifest.json, lvgl_replay.py, check_owner_card.py, embed_companion.py, security_audit.py
+├── tools/                              # project.py, check_documentation.py, boilerplate_upgrade.py, boilerplate-manifest.json, security_audit.py, security_gate.py, deps_check.py, auto_release.py, release.json, deps-policy.json, firmware_budget.py, render_branding.py, branding.json, qa_capture.py, bench_hw.py, build_pages_hub.py, release_package.py, flash_update.py, png_inspect.py, lvgl_replay.py, lvgl_sdl_flags.py, check_owner_card.py, embed_companion.py
 ├── .agents/skills/<name>/SKILL.md      # Agent skills (Antigravity / Codex / generic agents)
 ├── .github/
 │   ├── copilot-instructions.md         # Thin pointer -> AGENTS.md (GitHub Copilot)
@@ -62,6 +62,9 @@ This policy keeps **M5Stack StopWatch** repositories organized when multiple hum
    - This boilerplate ships with `LICENSE` set to MIT by default. When creating a new project from the boilerplate that uses third-party assets or a different license, explicitly state the license choice and replace `LICENSE` before distribution.
 6. **Mandatory README Header Banner & QA Gallery**:
    - Every repository opens `README.md` with `04. Documentation/header-banner.png` (`2240×720`, rendered from `tools/branding.json` via `python tools/render_branding.py`) and maintains `qa_screenshots/01..06` via `python tools/qa_capture.py` (with `01..03` as `468×468` RGBA with transparent corners). Enforced by `project.py check` and `test_hygiene.py`.
+7. **Clear Instructions, Accessible Visuals & Offline Selector (`TPL-012–014`)**:
+   - Keep instructions concise, condition-first, and safety-labeled per [WRITING-GUIDE.md](WRITING-GUIDE.md), [VISUAL-GUIDE.md](VISUAL-GUIDE.md), and [GLOSSARY.md](GLOSSARY.md) (project-specific terms belong in optional `project_owned` `04. Documentation/GLOSSARY-LOCAL.md`).
+   - Place the offline firmware chooser at `04. Documentation/firmware-selector.html` (`merge` tier in `tools/boilerplate-manifest.json`), keep all interactive HTML free of external CDNs, and run `python tools/check_documentation.py` (blocking) + `--advisory` (non-blocking).
 
 ---
 

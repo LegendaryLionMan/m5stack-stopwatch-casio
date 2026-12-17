@@ -11,6 +11,7 @@ on:
       - "04. Documentation/header-banner.png"
       - "docs/header-banner*.png"
       - "04. Documentation/DEVELOPMENT.md"
+      - "04. Documentation/firmware-selector.html"
       - "project-status.json"
       - ".github/workflows/pages.yml"
   release:
@@ -35,14 +36,34 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Download latest merged firmware binaries for ESP Web Tools
+      - name: Download latest verified firmware binaries & checksums for ESP Web Tools
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           mkdir -p .tmp/pages-firmware
-          gh release download --repo "${{ github.repository }}" --pattern "*-merged.bin" --dir .tmp/pages-firmware || true
+          rc=0
+          latest_tag="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>.tmp/release-err.log)" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            if grep -q "404" .tmp/release-err.log; then
+              echo "No published GitHub Release yet; staging Owner Hub without firmware binaries."
+              exit 0
+            fi
+            cat .tmp/release-err.log >&2
+            exit 1
+          fi
+          assets="$(gh release view "$latest_tag" --repo "$GH_REPO" --json assets --jq '.assets[].name')"
+          if ! echo "$assets" | grep -q -- '-merged\.bin$'; then
+            echo "Release $latest_tag has no *-merged.bin assets; staging Owner Hub without firmware binaries."
+            exit 0
+          fi
+          gh release download "$latest_tag" --repo "$GH_REPO" --pattern "*-merged.bin" --dir .tmp/pages-firmware
+          gh release download "$latest_tag" --repo "$GH_REPO" --pattern "SHA256SUMS.txt" --dir .tmp/pages-firmware
+          if echo "$assets" | grep -qx 'release-metadata.json'; then
+            gh release download "$latest_tag" --repo "$GH_REPO" --pattern "release-metadata.json" --dir .tmp/pages-firmware
+          fi
       - name: Stage Owner Hub & ESP Web Tools manifest
-        run: python tools/build_pages_hub.py --out .tmp/pages-site --firmware-dir .tmp/pages-firmware
+        run: python tools/build_pages_hub.py --out .tmp/pages-site --firmware-dir .tmp/pages-firmware --require-checksums
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

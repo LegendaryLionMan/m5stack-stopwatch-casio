@@ -7,6 +7,11 @@ name: Security Scan
 on:
   workflow_call:
     inputs:
+      version:
+        description: "Release version tag (e.g. v1.7.3) for SBOM attribution"
+        type: string
+        required: false
+        default: ""
       profile:
         description: "Security gate profile (webapp or stopwatch; auto-detected if empty)"
         type: string
@@ -22,6 +27,10 @@ on:
         type: boolean
         required: false
         default: true
+    outputs:
+      commit_sha:
+        description: "Verified checked-out commit SHA scanned by security-gate"
+        value: ${{ jobs.security-gate.outputs.commit_sha }}
   pull_request:
     branches: [main, master]
   push:
@@ -48,10 +57,15 @@ jobs:
     name: security-gate
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      commit_sha: ${{ steps.pin.outputs.commit_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Record verified commit SHA
+        id: pin
+        run: echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -88,12 +102,16 @@ jobs:
         env:
           PROFILE: ${{ steps.cfg.outputs.profile }}
           FAIL_ON: ${{ steps.cfg.outputs.fail_on }}
+          INPUT_VERSION: ${{ inputs.version }}
+          PINNED_SHA: ${{ steps.pin.outputs.commit_sha }}
         run: |
           mkdir -p .tmp
           python tools/security_audit.py
           python tools/security_gate.py \
             --profile "$PROFILE" \
             --fail-on "$FAIL_ON" \
+            ${INPUT_VERSION:+--release-version "$INPUT_VERSION"} \
+            --commit "$PINNED_SHA" \
             --out .tmp/SECURITY-REPORT.md \
             --json-out .tmp/security-report.json \
             --sbom-out .tmp/sbom.cdx.json

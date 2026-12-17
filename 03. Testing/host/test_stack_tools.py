@@ -50,7 +50,7 @@ class StackToolsTests(unittest.TestCase):
 
             index_html = (out_dir / "index.html").read_text(encoding="utf-8")
             self.assertIn("<esp-web-install-button", index_html)
-            self.assertIn("esp-web-tools@10/dist/web/install-button.js", index_html)
+            self.assertIn("esp-web-tools@10.5.2/dist/web/install-button.js", index_html)
             self.assertIn("m5stack-stopwatch-lvgl (v1.7.0)", index_html)
 
     def test_build_pages_hub_handles_missing_binaries_and_custom_sibling_paths(self):

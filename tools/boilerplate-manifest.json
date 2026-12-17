@@ -17,12 +17,14 @@
     "tools/qa_capture.py",
     "tools/bench_hw.py",
     "tools/build_pages_hub.py",
+    "tools/check_documentation.py",
     "tools/release_package.py",
+    "tools/flash_update.py",
+    "tools/png_inspect.py",
     "03. Testing/host/**",
     ".github/workflows/auto-release.yml",
     ".github/workflows/dependency-review.yml",
     ".github/workflows/deps-check.yml",
-    ".github/workflows/fleet-check.yml",
     ".github/workflows/pages.yml",
     ".github/workflows/security-scan.yml",
     ".github/CONTRIBUTING.md",
@@ -42,6 +44,9 @@
     "04. Documentation/BOILERPLATE-UPGRADES.md",
     "04. Documentation/HARDWARE-PLAYBOOK.md",
     "04. Documentation/STACK-REFERENCE.md",
+    "04. Documentation/WRITING-GUIDE.md",
+    "04. Documentation/VISUAL-GUIDE.md",
+    "04. Documentation/GLOSSARY.md",
     "04. Documentation/SKILLS.md",
     "04. Documentation/M5STACK-ECOSYSTEM.md",
     ".agents/skills/**",
@@ -59,6 +64,7 @@
     "02. Implementation/MODULES.md",
     "04. Documentation/DEVELOPMENT.md",
     "04. Documentation/USER_MANUAL.md",
+    "04. Documentation/firmware-selector.html",
     "05. Go-Live/RELEASE.md",
     ".gitignore"
   ],
@@ -80,6 +86,10 @@
     "03. Testing/companion/**",
     "04. Documentation/header-banner.png",
     "04. Documentation/PROJECTS.md",
+    "04. Documentation/GLOSSARY-LOCAL.md",
     "qa_screenshots/**"
+  ],
+  "template_only": [
+    ".github/workflows/fleet-check.yml"
   ]
 }
