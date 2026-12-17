@@ -67,3 +67,8 @@ flowchart TD
 - [ ] Sync GitHub metadata (`python tools/project.py sync-github --protect-main --enable-discussions --enable-security`) from `tools/branding.json` and enable GitHub Pages if shipping the Owner Hub.
 
 Release creation, checksums, SBOMs, and provenance attestations are automated on merge; never manually push version bumps or tags inside pull requests.
+
+## Optional step after a public release
+
+If the owner requests distribution drafts, follow [PUB-001](../04.%20Documentation/PUBLICATION.md).
+Run once for the selected release. This step never blocks GitHub release automation.
