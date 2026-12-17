@@ -130,3 +130,8 @@ This repository maintains a single canonical rulebook in [`AGENTS.md`](../AGENTS
 - `CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md` stay thin pointers to `AGENTS.md`.
 - `.agents/skills/` and `.github/skills/` stay byte-for-byte identical (verified by `project.py check` and `test_hygiene.py`).
 - Start every change on a branch from `origin/main` (enforced locally by `.githooks/pre-push`) and merge through a pull request with green `merge-ready` CI.
+
+## Reading the screen map
+
+Match the numbers on the main display to the numbered descriptions. Red markers identify actions. Blue markers identify readings.
+On a phone, scroll below the dial for the full list. The README also has an expandable text guide.

@@ -554,6 +554,16 @@ def sync_github_metadata(
     return plan
 
 
+def _refresh_banner(root, branding_path):
+    checker = Path(root) / "tools" / "check_visuals.py"
+    if checker.is_file() and (checker.parent / "screen-map.json").is_file():
+        subprocess.run([sys.executable, str(checker), "--render-banner"], cwd=root, check=True)
+    else:
+        render_branding.render_banner(
+            config_path=branding_path, out_path=Path(root) / "04. Documentation" / "header-banner.png"
+        )
+
+
 def bump_version(root: Path, version: str, *, skip_banner: bool = False) -> dict:
     """Atomically sync version in tools/branding.json, README.md, and header-banner.png."""
     root = Path(root).resolve()
@@ -588,10 +598,7 @@ def bump_version(root: Path, version: str, *, skip_banner: bool = False) -> dict
 
     banner_rendered = False
     if not skip_banner:
-        render_branding.render_banner(
-            config_path=branding_path,
-            out_path=root / "04. Documentation" / "header-banner.png",
-        )
+        _refresh_banner(root, branding_path)
         banner_rendered = True
 
     return {
@@ -734,10 +741,7 @@ def _reset_branding_and_readme(
 
     if not skip_banner:
         try:
-            render_branding.render_banner(
-                config_path=branding_path,
-                out_path=checkout / "04. Documentation" / "header-banner.png",
-            )
+            _refresh_banner(checkout, branding_path)
         except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
             print(
                 f"Warning: could not re-render header-banner.png ({error}). "

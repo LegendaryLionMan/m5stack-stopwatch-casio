@@ -1,0 +1,84 @@
+{
+  "title": "Casio F-91W",
+  "view": "Clock · live view",
+  "capture": "qa_screenshots/01_connected.png",
+  "pins": [
+    [
+      76,
+      91,
+      "Mode",
+      "Press Left to cycle through clock, alarm, chrono, timer and system.",
+      1
+    ],
+    [
+      70,
+      143,
+      "Battery and humidity",
+      "The three-cell icon shows charge. %RH shows relative humidity."
+    ],
+    [
+      25,
+      217,
+      "Wi-Fi signal",
+      "Check reception beside the Wi-Fi icon during a sync."
+    ],
+    [
+      76,
+      258,
+      "Time and chime",
+      "Read hours, minutes and seconds. The bell marks the hourly chime."
+    ],
+    [
+      74,
+      376,
+      "Backlight",
+      "Tap the upper or main dial for the blue backlight.",
+      1
+    ],
+    [
+      136,
+      415,
+      "Moon phase",
+      "The small sphere shows the current lunar phase."
+    ],
+    [
+      390,
+      93,
+      "City and date",
+      "Find the city above the weekday and day of the month."
+    ],
+    [
+      389,
+      183,
+      "Time format",
+      "24H indicates a 24-hour clock. Other modes use this space for status."
+    ],
+    [
+      444,
+      224,
+      "Steps and Bluetooth",
+      "Read the step count below the Bluetooth symbol."
+    ],
+    [
+      394,
+      294,
+      "Sun and wind",
+      "Check sunrise, sunset and wind speed above the 24-hour strip."
+    ],
+    [
+      391,
+      376,
+      "Forecast",
+      "Press Right to cycle through now, +3 h, +6 h and +12 h.",
+      1
+    ],
+    [
+      332,
+      411,
+      "Temperature",
+      "The lower display pairs degrees Celsius with a weather icon."
+    ]
+  ],
+  "controls": "Tap the screen or press either button to silence a ringing alarm or timer. In chrono mode, press Right to start or pause.",
+  "output": "docs/screen-elements-map.png"
+}

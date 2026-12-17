@@ -29,3 +29,24 @@ Choose the simplest visual format that removes ambiguity without adding maintena
    - strictly one-page print layout on `quick-reference.html` (`tools/check_owner_card.py`).
 
 Every `<img>`, `<svg>`, and Mermaid diagram is verified automatically for accessible text equivalents by `tools/check_documentation.py`.
+
+## VIS-001 · Shared screen guide
+
+The checked-in 468 × 468 capture and `tools/screen-map.json` own the callouts. Coordinates start in the upper left. Use the left column first.
+The README includes a 2× image and an expandable list. The offline card uses an inline SVG and responsive text.
+
+### Read-only checks
+
+Run `python tools/check_visuals.py` for badge, gallery, PNG size, fingerprints and generated sections.
+With Playwright and Chrome available, run `python tools/check_owner_card.py --responsive` to test six widths and A4 printing.
+Inspect callouts at 360 and 1120 px. Check the release number and dial on the banner.
+
+### Local generators
+
+**Warning.** These commands replace tracked files. Review your working tree first.
+
+- If labels or pins change, run `python tools/check_visuals.py --render-map` with Playwright Chromium installed.
+- If artwork changes, run `python tools/check_visuals.py --render-banner`. Use both switches when the capture changes.
+- If you adopt this check, configure the README and card markers, renderer, designated dial and release hook together.
+
+The renderer selects the configured output path. Review visible text and clipping even when fingerprints match. Keep project captures and lock data local to the app.

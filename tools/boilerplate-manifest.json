@@ -50,7 +50,9 @@
     "04. Documentation/SKILLS.md",
     "04. Documentation/M5STACK-ECOSYSTEM.md",
     ".agents/skills/**",
-    ".github/skills/**"
+    ".github/skills/**",
+    "tools/check_visuals.py",
+    "tools/screen-map.css"
   ],
   "merge": [
     "README.md",
@@ -87,7 +89,11 @@
     "04. Documentation/header-banner.png",
     "04. Documentation/PROJECTS.md",
     "04. Documentation/GLOSSARY-LOCAL.md",
-    "qa_screenshots/**"
+    "qa_screenshots/**",
+    "tools/screen-map.json",
+    "tools/visual-lock.json",
+    "04. Documentation/screen-elements-map.png",
+    "docs/screen-elements-map.png"
   ],
   "template_only": [
     ".github/workflows/fleet-check.yml"

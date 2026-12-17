@@ -100,11 +100,7 @@ class HygieneTests(unittest.TestCase):
         banner = ROOT / banner_rel
         self.assertTrue(banner.is_file(), f"Missing {banner_rel}")
         (width, height, bit_depth, color_type, *_), _ = _read_png_meta(banner)
-        if banner_rel == "04. Documentation/header-banner.png":
-            self.assertEqual((width, height, bit_depth), (2240, 720, 8))
-        else:
-            self.assertGreaterEqual(width, 800)
-            self.assertGreaterEqual(height, 250)
+        self.assertEqual((width, height, bit_depth), (2240, 720, 8))
         self.assertIn(color_type, (2, 6))
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
