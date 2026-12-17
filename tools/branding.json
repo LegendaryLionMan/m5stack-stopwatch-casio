@@ -35,5 +35,6 @@
       "smartwatch"
     ],
     "homepage": "https://legendarylionman.github.io/m5stack-stopwatch-casio/"
-  }
+  },
+  "dial_image": "qa_screenshots/01_connected.png"
 }

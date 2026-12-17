@@ -36,7 +36,9 @@
     "unreleased": "## [Unreleased]",
     "heading": "## [v{version}] - {date}"
   },
-  "after_bump": [],
+  "after_bump": [
+    "python tools/check_visuals.py --render-banner"
+  ],
   "verify": "python -m unittest discover -s \"03. Testing/host\" -p \"test_*.py\" -v",
   "check_workflows": [
     "verify.yml"

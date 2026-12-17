@@ -507,6 +507,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--subtitle", default=None)
     parser.add_argument("--desc", default=None)
     parser.add_argument("--version", default=None)
+    # The default invocation uses the same artwork and lock as the release.
+    # The standard renderer below is invoked with an explicit --out.
+    if not (sys.argv[1:] if argv is None else argv) and (TOOLS_DIR / "screen-map.json").is_file():
+        return subprocess.call(
+            [sys.executable, str(TOOLS_DIR / "check_visuals.py"), "--render-banner"], cwd=ROOT
+        )
     args = parser.parse_args(argv)
 
     overrides = {
