@@ -118,6 +118,32 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(all(c["action"].startswith("Skip") for c in channels[2:]))
         self.assertIn("erases", files["M5Burner.txt"])
 
+    def test_manual_run_uses_verified_files_and_current_links(self):
+        title = "Timer for M5Stack StopWatch"
+        png = b"\x89PNG\r\n\x1a\n" + b"\0" * 8
+        banner = png + (2240).to_bytes(4, "big") + (720).to_bytes(4, "big")
+        tagged = [json.dumps({"name": title}), json.dumps({"version": "1.2.3", "description": "Test"}),
+                  banner, png, png + (468).to_bytes(4, "big") * 2]
+        link = "https://forum.lvgl.io/t/sample/123"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pub, "ROOT", Path(tmp)), \
+             patch.object(pub, "source", side_effect=tagged), \
+             patch.object(pub.subprocess, "check_output", side_effect=[b"map", "qa_screenshots/01_run.png"]):
+            folder = pub.prepare(self.repo, self.release, "feature", {"listings": {"LVGL": link}})
+            self.assertEqual((folder / self.name).read_bytes(), self.image)
+            self.assertEqual((folder / "header-banner.png").read_bytes(), banner)
+            self.assertEqual((folder / "screen-elements-map.png").read_bytes(), png)
+            self.assertTrue((folder / "dial.png").is_file())
+            self.assertEqual((folder / "LVGL.txt").read_text("utf8").count(title), 1)
+            review = json.loads((folder / "review.json").read_text("utf8"))
+            self.assertEqual(review["destinations"][-1]["url"], link)
+
+    def test_replaced_assets_detected_but_download_counts_ignored(self):
+        before = pub.asset_snapshot(self.release)
+        self.release["assets"][0]["download_count"] = 100
+        self.assertEqual(before, pub.asset_snapshot(self.release))
+        self.release["assets"][0]["id"] = 1234
+        self.assertNotEqual(before, pub.asset_snapshot(self.release))
+
     def test_release_race_leaves_no_package(self):
         tagged = [json.dumps({"name": "Test"}), json.dumps({"version": "1.2.3", "description": "Test"}),
                   b"\x89PNG\r\n\x1a\n" + b"\0" * 16]
