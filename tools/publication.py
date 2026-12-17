@@ -83,6 +83,12 @@ def asset(repo, release, name):
     return data
 
 
+def asset_snapshot(release):
+    # Download counts and timestamps can change during a run.
+    return sorted((a["id"], a["name"], a["state"], a["size"], a.get("digest"))
+                  for a in release["assets"])
+
+
 def verify(repo, release, revision):
     tag = release["tag_name"]
     checks = asset(repo, release, "SHA256SUMS.txt").decode("ascii").splitlines()
@@ -170,7 +176,7 @@ def drafts(repo, tag, revision, kind, cfg, title, summary, image, digest, artwor
     output["M5Burner.txt"] = text + "\nM5Stack StopWatch C152 · ESP32-S3\nFresh install erases saved settings.\n"
     output["M5Ware.txt"] = text + f"\nDevice: M5Stack StopWatch C152\nCreator: {repo.split('/')[0]}\nCategory: Firmware\n"
     output["Hackaday.txt"] = f"{build}\n\n{text}"
-    output["LVGL.txt"] = f"{title} on the M5Stack StopWatch\n\n{ui}\n\n{text}"
+    output["LVGL.txt"] = f"{title} · LVGL on ESP32-S3\n\n{ui}\n\n{summary}\n\n{links}"
     output["review.json"] = json.dumps({
         "repository": repo, "tag": tag, "revision": revision, "kind": kind,
         "image": image, "sha256": digest, "destinations": records,
@@ -240,7 +246,9 @@ def prepare(repo, release, kind, cfg):
                 art += f" Dial source: {match}."
             break
     files.update(drafts(repo, tag, revision, kind, cfg, title, summary, name, digest, art))
-    require(latest(repo, tag)["id"] == release["id"] and commit(repo, tag) == revision,
+    current = latest(repo, tag)
+    require(current["id"] == release["id"] and asset_snapshot(current) == asset_snapshot(release)
+            and commit(repo, tag) == revision,
             "Release changed during preparation. Restart with the current release.")
     dest = ROOT / ".tmp" / "publication"
     dest.mkdir(parents=True, exist_ok=True)
