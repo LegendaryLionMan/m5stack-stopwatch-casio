@@ -197,7 +197,8 @@ def audit(render_map=False, render_banner=False):
         command = ["tools/make_gallery.py", "--banner-only"]
     elif renderer == "trend":
         inputs.extend([asset("assets/bear-mark-split.png"), asset(config["capture"])])
-        outputs.append(banner.with_suffix(".webp"))
+        legacy = asset("docs/header-banner-trend.png")
+        outputs.extend([legacy, legacy.with_suffix(".webp")])
         command = ["tools/render_trend.py"]
     else:
         raise ValueError("Unknown banner renderer")
@@ -208,6 +209,9 @@ def audit(render_map=False, render_banner=False):
     )
     if render_banner:
         subprocess.run([sys.executable, *command], cwd=ROOT, check=True)
+    require(banner.name == "header-banner.png", "Use the canonical banner filename")
+    if renderer == "trend":
+        require(legacy.read_bytes() == banner.read_bytes(), "Refresh the linked Bear Watch artwork")
     require(size(banner) == (2240, 720), "Expected 2240 × 720 banner")
     md = read(ROOT / "README.md")
     first = re.match(r'\s*<(?:p|div) align="center">\s*<img src="([^"]+)"', md)
