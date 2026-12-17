@@ -239,3 +239,8 @@ This project follows [Semantic Versioning](https://semver.org/) (`vMAJOR.MINOR.P
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+## Optional project sharing
+
+After the first public stable release, the owner can [prepare a review package](04.%20Documentation/PUBLICATION.md) for GitHub, M5Burner, M5Ware, Hackaday and LVGL.
+Each run is optional and covers one release. No community posts or firmware uploads happen automatically.

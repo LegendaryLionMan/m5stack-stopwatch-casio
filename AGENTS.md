@@ -1,5 +1,9 @@
 # AI Agent Quick-Start Guide — M5Stack StopWatch Template
 
+Use [stopwatch-project-publisher](.agents/skills/stopwatch-project-publisher/SKILL.md) only for explicit post-release sharing requests.
+Follow the [publication guide](04.%20Documentation/PUBLICATION.md). Never activate sharing from a merge, tag or release event.
+Keep drafts local unless the owner requests a public artifact. Obtain separate approval for external submissions.
+
 This repository (`m5stack-stopwatch-casio`) is a production-ready hardware + desktop-QA starter template for **M5Stack StopWatch (`ESP32-S3R8`)** watch apps. When asked to build a new watch app from this template, follow this structure strictly so display bring-up, USB serial debugging, battery sleep, NVS storage, and visual QA remain intact.
 
 ## 1. Non-Negotiable Hardware Invariants

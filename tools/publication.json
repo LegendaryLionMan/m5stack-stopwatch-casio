@@ -1,0 +1,8 @@
+{
+  "title": "F-91W-inspired watch face for M5Stack StopWatch",
+  "summary": "Retro digital timekeeping on a round 468 × 468 AMOLED display with local weather, alarm, chronograph and countdown timer. An independent fan project, unaffiliated with Casio.",
+  "build": "How do you fit a rectangular LCD layout on a round display? The space around the digits carries signal strength, steps and weather.",
+  "ui": "I used LVGL 9.6 and M5GFX on an ESP32-S3 to combine segmented digits, touch input and physical buttons. Which labels would you move to improve readability at wrist distance?",
+  "repository": "LegendaryLionMan/m5stack-stopwatch-casio",
+  "listings": {}
+}
