@@ -66,7 +66,7 @@ def section(text, key, value):
 
 
 def validate(points):
-    require(len(points) in {6, 8, 12}, "Use 3, 4 or 6 callouts per side")
+    require(len(points) in {6, 8, 12}, "Use 6, 8, or 12 total callouts (3, 4, or 6 per side)")
     for point in points:
         x, y, title, body = point[:4]
         require(all(type(i) is int and 0 <= i < 468 for i in (x, y)), "Pin outside 468 × 468 source")

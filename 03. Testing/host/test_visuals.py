@@ -49,7 +49,7 @@ class VisualTests(unittest.TestCase):
             pdf = alt / "card.pdf"
             pdf.write_bytes(b"/Type /Page\n/Type /Page\n")
             with self.assertRaisesRegex(ValueError, "2 pages"):
-                check_owner_card._validate_pdf(pdf, False)
+                check_owner_card._validate_pdf(pdf)
 
     def test_badge_hostname_must_match_exactly(self):
         original = visuals.read

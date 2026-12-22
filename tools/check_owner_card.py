@@ -81,7 +81,7 @@ def check_responsive(card):
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "card.pdf"
                 page.pdf(path=str(path), format="A4", print_background=True)
-                _validate_pdf(path, True)
+                _validate_pdf(path)
         finally:
             browser.close()
     if errors:
@@ -117,7 +117,7 @@ def _validate_layout(layout, viewport_columns):
     return strict_overview
 
 
-def _validate_pdf(pdf_path, strict_overview):
+def _validate_pdf(pdf_path):
     pages = len(re.findall(rb"/Type\s*/Page\b", pdf_path.read_bytes()))
     if pages != 1:
         raise ValueError(f"The owner card printed {pages} pages. Expected one.")
@@ -141,7 +141,6 @@ def _check_with_playwright(card, chrome, directory):
     except ImportError:
         return False
 
-    strict_overview = False
     pdf = directory / "card.pdf"
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chrome, headless=True)
@@ -161,11 +160,11 @@ def _check_with_playwright(card, chrome, directory):
                     printAction: testPrintAction(),
                   };
                 }""")
-                strict_overview = _validate_layout(layout, expected_columns)
+                _validate_layout(layout, expected_columns)
             page.pdf(path=str(pdf))
         finally:
             browser.close()
-    _validate_pdf(pdf, strict_overview)
+    _validate_pdf(pdf)
     return True
 
 
@@ -201,7 +200,6 @@ document.body.append(result);
 """
         page = directory / "probe.html"
         page.write_text(html.replace("</body>", probe + "</body>"), encoding="utf-8")
-        strict_overview = None
         for viewport, expected_columns in ((390, 1), (1120, 2)):
             result = browser(f"--window-size={viewport},850", "--dump-dom", page.as_uri())
             if not result.stdout.strip():
@@ -212,14 +210,14 @@ document.body.append(result);
             match = re.search(r'<output id="owner-card-qa">(.*?)</output>', result.stdout)
             if not match:
                 raise ValueError("The owner card layout probe is missing from Chromium's DOM output.")
-            strict_overview = _validate_layout(json.loads(match[1]), expected_columns)
+            _validate_layout(json.loads(match[1]), expected_columns)
 
         pdf = directory / "card.pdf"
         result = browser("--no-pdf-header-footer", f"--print-to-pdf={pdf}", card.as_uri())
         if not pdf.is_file() or pdf.stat().st_size == 0:
             detail = result.stderr.strip() or "no browser diagnostics"
             raise ValueError(f"Chromium exited successfully without a print PDF ({chrome}): {detail}")
-        _validate_pdf(pdf, bool(strict_overview))
+        _validate_pdf(pdf)
 
 
 if __name__ == "__main__":
