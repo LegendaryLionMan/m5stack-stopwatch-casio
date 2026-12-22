@@ -12,8 +12,24 @@
       --surface: #ffffff;
       --surface-alt: #eef3fb;
       --ink: #111822;
+      --heading: #162844;
+      --heading-strong: #0e1d35;
       --muted: #4b5a6d;
       --border: #c9d5e6;
+      --table-sep: #e4ebf5;
+      --input-bg: #f9fbff;
+      --item-bg: #ffffff;
+      --tag-bg: #e8eff9;
+      --tag-ink: #163059;
+      --banner-ink: #1e3a5f;
+      --btn-sec-ink: #162844;
+      --conn-bg: #eef2f7;
+      --conn-ink: #3c4b5e;
+      --conn-live-bg: #dcfce7;
+      --conn-live-ink: #166534;
+      --conn-live-border: #86efac;
+      --edit-bg: #e6f0ff;
+      --edit-border: #226be0;
       --blue: #226be0;
       --red: #d93830;
       --cyan-bg: #def8fb;
@@ -23,6 +39,62 @@
       font: 14.5px/1.46 "Segoe UI", system-ui, -apple-system, sans-serif;
       color: var(--ink);
       background: var(--bg);
+    }
+    @media screen and (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: #0b1220;
+        --surface: #131c2e;
+        --surface-alt: #1a263d;
+        --ink: #e6eef9;
+        --heading: #dbeafe;
+        --heading-strong: #f8fafc;
+        --muted: #9eb0c8;
+        --border: #324461;
+        --table-sep: #24334a;
+        --input-bg: #0f172a;
+        --item-bg: #0f172a;
+        --tag-bg: #1e2d45;
+        --tag-ink: #bfdbfe;
+        --banner-ink: #cfe2ff;
+        --btn-sec-ink: #e2e8f0;
+        --conn-bg: #1e293b;
+        --conn-ink: #cbd5e1;
+        --conn-live-bg: #103223;
+        --conn-live-ink: #86efac;
+        --conn-live-border: #1e6b45;
+        --edit-bg: #172b4d;
+        --edit-border: #60a5fa;
+        --cyan-bg: #0d2f36;
+        --cyan-border: #2e9bb0;
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b1220;
+      --surface: #131c2e;
+      --surface-alt: #1a263d;
+      --ink: #e6eef9;
+      --heading: #dbeafe;
+      --heading-strong: #f8fafc;
+      --muted: #9eb0c8;
+      --border: #324461;
+      --table-sep: #24334a;
+      --input-bg: #0f172a;
+      --item-bg: #0f172a;
+      --tag-bg: #1e2d45;
+      --tag-ink: #bfdbfe;
+      --banner-ink: #cfe2ff;
+      --btn-sec-ink: #e2e8f0;
+      --conn-bg: #1e293b;
+      --conn-ink: #cbd5e1;
+      --conn-live-bg: #103223;
+      --conn-live-ink: #86efac;
+      --conn-live-border: #1e6b45;
+      --edit-bg: #172b4d;
+      --edit-border: #60a5fa;
+      --cyan-bg: #0d2f36;
+      --cyan-border: #2e9bb0;
     }
     * { box-sizing: border-box; }
     body { max-width: 1040px; margin: 0 auto; padding: 20px 18px 40px; }
@@ -51,7 +123,7 @@
     }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
     .tab-btn {
-      cursor: pointer; border: 1px solid var(--border); background: var(--surface-alt); color: #162844;
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface-alt); color: var(--btn-sec-ink);
       border-radius: 8px; padding: 7px 14px; font-weight: 700; font-size: 13.5px;
     }
     .tab-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
@@ -60,25 +132,25 @@
       cursor: pointer; border: 1px solid transparent; border-radius: 8px; padding: 7px 13px;
       font-weight: 700; font-size: 13px; background: var(--blue); color: #fff;
     }
-    .btn.sec { background: var(--surface-alt); color: #162844; border-color: var(--border); }
+    .btn.sec { background: var(--surface-alt); color: var(--btn-sec-ink); border-color: var(--border); }
     .btn.teal { background: #137f8e; color: #fff; }
     .btn.danger { background: var(--red); color: #fff; }
     .btn:disabled { opacity: 0.48; cursor: not-allowed; }
     .conn-dot {
       display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
-      background: #eef2f7; color: #3c4b5e; font-weight: 700; border: 1px solid var(--border);
+      background: var(--conn-bg); color: var(--conn-ink); font-weight: 700; border: 1px solid var(--border);
     }
-    .conn-dot.live { background: #dcfce7; color: #166534; border-color: #86efac; }
+    .conn-dot.live { background: var(--conn-live-bg); color: var(--conn-live-ink); border-color: var(--conn-live-border); }
 
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
 
     h2 {
       margin: 22px 0 10px; font-size: 15.5px; text-transform: uppercase; letter-spacing: 0.7px;
-      color: #162844; border-bottom: 2px solid var(--border); padding-bottom: 5px;
+      color: var(--heading); border-bottom: 2px solid var(--border); padding-bottom: 5px;
       break-after: avoid;
     }
-    h3 { font-size: 14.5px; margin-bottom: 5px; color: #0e1d35; }
+    h3 { font-size: 14.5px; margin-bottom: 5px; color: var(--heading-strong); }
 
     .diagram-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
@@ -124,42 +196,42 @@
       border: 1px solid var(--border); border-radius: 10px; overflow: hidden; font-size: 13.3px;
       break-inside: avoid;
     }
-    th, td { padding: 8px 11px; text-align: left; border-bottom: 1px solid #e4ebf5; vertical-align: top; }
+    th, td { padding: 8px 11px; text-align: left; border-bottom: 1px solid var(--table-sep); vertical-align: top; }
     th {
       background: var(--surface-alt); font-weight: 700; font-size: 12px;
-      text-transform: uppercase; letter-spacing: 0.5px; color: #1d3458;
+      text-transform: uppercase; letter-spacing: 0.5px; color: var(--heading);
     }
     tr:last-child td { border-bottom: none; }
     .tag {
       display: inline-block; font: 700 11.5px/1.2 Consolas, monospace;
-      padding: 1px 6px; border-radius: 4px; background: #e8eff9; color: #163059;
+      padding: 1px 6px; border-radius: 4px; background: var(--tag-bg); color: var(--tag-ink);
     }
 
     /* Setup & Live Console styles */
     .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
-    .field label { display: block; font-size: 12.5px; font-weight: 700; color: #24364d; margin-bottom: 4px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 700; color: var(--heading); margin-bottom: 4px; }
     .field input, .field select {
       width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
-      background: #f9fbff; color: var(--ink); font: inherit;
+      background: var(--input-bg); color: var(--ink); font: inherit;
     }
     .field small { display: block; margin-top: 3px; color: var(--muted); font-size: 11.8px; }
     .checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
     .check-item {
       display: flex; align-items: center; gap: 9px; padding: 9px 11px;
-      border-radius: 8px; border: 1px solid var(--border); background: #f9fbff; font-weight: 600;
+      border-radius: 8px; border: 1px solid var(--border); background: var(--input-bg); font-weight: 600;
     }
     .check-item input { width: 17px; height: 17px; accent-color: var(--blue); }
     .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .status-banner {
       margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
-      background: var(--surface-alt); border: 1px solid var(--border); color: #1e3a5f;
+      background: var(--surface-alt); border: 1px solid var(--border); color: var(--banner-ink);
     }
     .telem-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
     .telem-box {
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px;
     }
     .telem-box .k { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); font-weight: 700; }
-    .telem-box .v { font-size: 19px; font-weight: 800; color: #0f2342; margin-top: 2px; }
+    .telem-box .v { font-size: 19px; font-weight: 800; color: var(--heading-strong); margin-top: 2px; }
     .log-box {
       margin-top: 10px; background: #090e17; color: #c7d7ee; border-radius: 10px; padding: 12px 14px;
       font: 12.5px/1.45 Consolas, "Courier New", monospace; min-height: 220px; max-height: 360px; overflow: auto;
@@ -175,18 +247,20 @@
     }
     .wifi-panel-head {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 8px; margin-bottom: 8px; font-size: 12.5px; font-weight: 700; color: #24364d;
+      gap: 8px; margin-bottom: 8px; font-size: 12.5px; font-weight: 700; color: var(--heading);
     }
+    .wifi-panel-head-btns { display: flex; flex-wrap: wrap; gap: 6px; }
     .wifi-list { display: flex; flex-direction: column; gap: 6px; }
     .wifi-item {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 8px; padding: 8px 10px; border: 1px solid var(--border);
-      border-radius: 8px; background: #fff; font-size: 13px;
+      border-radius: 8px; background: var(--item-bg); font-size: 13px;
     }
-    .wifi-item-meta { font-weight: 600; color: #0f2342; min-width: 0; overflow-wrap: anywhere; }
+    .wifi-item.editing { border-color: var(--edit-border); background: var(--edit-bg); }
+    .wifi-item-meta { font-weight: 600; color: var(--heading-strong); min-width: 0; overflow-wrap: anywhere; }
     .wifi-item-sub { font-weight: 500; color: var(--muted); margin-left: 6px; }
-    .wifi-item-actions { display: flex; gap: 6px; }
-    .wifi-item-actions .btn { min-height: 44px; min-width: 44px; padding: 8px 12px; font-size: 12.5px; }
+    .wifi-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .wifi-item-actions .btn, .wifi-panel-head .btn { min-height: 44px; min-width: 44px; padding: 8px 12px; font-size: 12.5px; }
 
     @media (max-width: 820px) {
       .controls-grid, .modes-grid, .form-grid, .telem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -256,7 +330,7 @@
 <style>
 
 
-@media screen{.nav-bar .tab-btn,.nav-bar .btn,.menu button,button#print,#tab-qrc a{min-width:44px!important;min-height:44px!important;display:inline-flex;align-items:center;justify-content:center} :is(a,button):focus-visible{outline:3px solid #107bd9;outline-offset:3px}}@media print{@page{size:A4 portrait;margin:10mm} body>header, body>nav,#tab-qrc>:not(.llm-map){display:none!important} html,body,#tab-qrc{padding:0!important;margin:0!important;width:100%!important;background:white!important}#tab-qrc>.llm-map{display:block!important}}
+@media screen{.nav-bar .tab-btn,.nav-bar .btn,.menu button,button#print,#tab-qrc a{min-width:44px!important;min-height:44px!important;display:inline-flex;align-items:center;justify-content:center} :is(a,button,select,input):focus-visible{outline:3px solid #107bd9;outline-offset:3px} :root[data-theme="dark"] .llm-map{--paper:#101a2c;--card:#18263d;--ink:#f6f9ff;--body:#ccdaed;--edge:#395172;--blue:#235fbc;--red:#b33127} :root[data-theme="light"] .llm-map{--paper:#fff;--card:#f2f6fc;--ink:#122644;--body:#304763;--edge:#bed0e8;--blue:#1654b1;--red:#b83427}}@media print{@page{size:A4 portrait;margin:10mm} :root{color-scheme:light!important;--bg:#fff!important;--surface:#fff!important;--ink:#111822!important} .llm-map{--paper:#fff!important;--card:#f2f6fc!important;--ink:#122644!important;--body:#304763!important;--edge:#bed0e8!important;--blue:#1654b1!important;--red:#b83427!important} body>header, body>nav,#tab-qrc>:not(.llm-map){display:none!important} html,body,#tab-qrc{padding:0!important;margin:0!important;width:100%!important;background:white!important}#tab-qrc>.llm-map{display:block!important}}
 </style>
 </head>
 <body>
@@ -286,6 +360,7 @@
     <div class="conn-bar">
       <span id="conn-badge" class="conn-dot">Not connected</span>
       <button class="btn sec" id="btn-usb" onclick="connectSerial()">USB Link (Chrome/Edge)</button>
+      <button class="btn sec" id="btn-theme" type="button" onclick="toggleTheme()" aria-pressed="false">Dark Mode</button>
       <button class="btn teal" onclick="window.print()">Print QRC</button>
     </div>
   </nav>
@@ -457,14 +532,11 @@
           <small>Hold Right button on System Page 3 to start WPA2 hotspot <code>CASIO-SW-...</code>, join with the shown password, and enter the on-watch Setup Key.</small>
         </div>
         <div class="field">
-          <label>Public City Presets (Sample City Centers)</label>
-          <div class="presets">
-            <button class="btn sec" onclick="applyPreset('ZURICH',47.3769,8.5417,'CET-1CEST,M3.5.0,M10.5.0/3')">Zurich</button>
-            <button class="btn sec" onclick="applyPreset('GENEVA',46.2044,6.1432,'CET-1CEST,M3.5.0,M10.5.0/3')">Geneva</button>
-            <button class="btn sec" onclick="applyPreset('LONDON',51.5072,-0.1276,'GMT0BST,M3.5.0/1,M10.5.0')">London</button>
-            <button class="btn sec" onclick="applyPreset('NEW YORK',40.7128,-74.0060,'EST5EDT,M3.2.0,M11.1.0')">New York</button>
-            <button class="btn sec" onclick="applyPreset('TOKYO',35.6762,139.6503,'JST-9')">Tokyo</button>
-          </div>
+          <label for="cfg-city-preset">World City Presets (fills label, coordinates &amp; timezone)</label>
+          <select id="cfg-city-preset" onchange="onCityPresetSelected()">
+            <option value="">-- Choose a city preset --</option>
+          </select>
+          <small>Pick a city center or fine-tune label, latitude, longitude, and POSIX TZ below.</small>
         </div>
       </div>
 
@@ -531,10 +603,13 @@
       <div class="wifi-panel">
         <div class="wifi-panel-head">
           <span>Saved Wi-Fi Networks (up to 5 — auto-roams to strongest signal)</span>
-          <button type="button" class="btn sec" onclick="addOrUpdateWifiNetwork()">Add / Update Network</button>
+          <div class="wifi-panel-head-btns">
+            <button type="button" class="btn sec" id="btn-wifi-add" onclick="addOrUpdateWifiNetwork()">Add / Update Network</button>
+            <button type="button" class="btn sec" id="btn-wifi-cancel" style="display:none" onclick="cancelWifiEdit()">Cancel Edit</button>
+          </div>
         </div>
         <div id="wifi-list" class="wifi-list">
-          <div style="font-size:12.5px;color:#55667e">No saved Wi-Fi networks yet (offline mode). Type an SSID &amp; password above and click Add / Update Network, or Save Directly to Watch.</div>
+          <div style="font-size:12.5px;color:var(--muted)">No saved Wi-Fi networks yet (offline mode). Type an SSID &amp; password above and click Add / Update Network, or Save Directly to Watch.</div>
         </div>
       </div>
 
@@ -601,6 +676,114 @@
     let nextSerialReqId = 1;
     const pendingSerialRequests = new Map();
     let wifiNetworks = [];
+    let editingWifiIdx = -1;
+
+    const CITY_PRESETS = [
+      { group: 'Europe', label: 'Zurich (CH)', city: 'ZURICH', lat: 47.3769, lon: 8.5417, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Geneva (CH)', city: 'GENEVA', lat: 46.2044, lon: 6.1432, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Basel (CH)', city: 'BASEL', lat: 47.5596, lon: 7.5886, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'London (UK)', city: 'LONDON', lat: 51.5072, lon: -0.1276, tz: 'GMT0BST,M3.5.0/1,M10.5.0' },
+      { group: 'Europe', label: 'Lisbon (PT)', city: 'LISBON', lat: 38.7223, lon: -9.1393, tz: 'WET0WEST,M3.5.0/1,M10.5.0' },
+      { group: 'Europe', label: 'Porto (PT)', city: 'PORTO', lat: 41.1579, lon: -8.6291, tz: 'WET0WEST,M3.5.0/1,M10.5.0' },
+      { group: 'Europe', label: 'Madrid (ES)', city: 'MADRID', lat: 40.4168, lon: -3.7038, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Paris (FR)', city: 'PARIS', lat: 48.8566, lon: 2.3522, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Berlin (DE)', city: 'BERLIN', lat: 52.5200, lon: 13.4050, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Amsterdam (NL)', city: 'AMSTERDAM', lat: 52.3676, lon: 4.9041, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Rome (IT)', city: 'ROME', lat: 41.9028, lon: 12.4964, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Vienna (AT)', city: 'VIENNA', lat: 48.2082, lon: 16.3738, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Stockholm (SE)', city: 'STOCKHOLM', lat: 59.3293, lon: 18.0686, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+      { group: 'Europe', label: 'Athens (GR)', city: 'ATHENS', lat: 37.9838, lon: 23.7275, tz: 'EET-2EEST,M3.5.0/3,M10.5.0/4' },
+      { group: 'Europe', label: 'Reykjavik (IS)', city: 'REYKJAVIK', lat: 64.1466, lon: -21.9426, tz: 'GMT0' },
+      { group: 'Americas', label: 'New York (US)', city: 'NEW YORK', lat: 40.7128, lon: -74.0060, tz: 'EST5EDT,M3.2.0,M11.1.0' },
+      { group: 'Americas', label: 'Toronto (CA)', city: 'TORONTO', lat: 43.6532, lon: -79.3832, tz: 'EST5EDT,M3.2.0,M11.1.0' },
+      { group: 'Americas', label: 'Chicago (US)', city: 'CHICAGO', lat: 41.8781, lon: -87.6298, tz: 'CST6CDT,M3.2.0,M11.1.0' },
+      { group: 'Americas', label: 'Denver (US)', city: 'DENVER', lat: 39.7392, lon: -104.9903, tz: 'MST7MDT,M3.2.0,M11.1.0' },
+      { group: 'Americas', label: 'Los Angeles (US)', city: 'LOS ANGELES', lat: 34.0522, lon: -118.2437, tz: 'PST8PDT,M3.2.0,M11.1.0' },
+      { group: 'Americas', label: 'Mexico City (MX)', city: 'MEXICO CITY', lat: 19.4326, lon: -99.1332, tz: 'CST6' },
+      { group: 'Americas', label: 'São Paulo (BR)', city: 'SAO PAULO', lat: -23.5505, lon: -46.6333, tz: 'BRT3' },
+      { group: 'Americas', label: 'Buenos Aires (AR)', city: 'B. AIRES', lat: -34.6037, lon: -58.3816, tz: 'ART3' },
+      { group: 'Asia & Pacific', label: 'Tokyo (JP)', city: 'TOKYO', lat: 35.6762, lon: 139.6503, tz: 'JST-9' },
+      { group: 'Asia & Pacific', label: 'Seoul (KR)', city: 'SEOUL', lat: 37.5665, lon: 126.9780, tz: 'KST-9' },
+      { group: 'Asia & Pacific', label: 'Singapore (SG)', city: 'SINGAPORE', lat: 1.3521, lon: 103.8198, tz: 'SGT-8' },
+      { group: 'Asia & Pacific', label: 'Hong Kong (HK)', city: 'HONG KONG', lat: 22.3193, lon: 114.1694, tz: 'HKT-8' },
+      { group: 'Asia & Pacific', label: 'Bangkok (TH)', city: 'BANGKOK', lat: 13.7563, lon: 100.5018, tz: 'ICT-7' },
+      { group: 'Asia & Pacific', label: 'Sydney (AU)', city: 'SYDNEY', lat: -33.8688, lon: 151.2093, tz: 'AEST-10AEDT,M10.1.0,M4.1.0/3' },
+      { group: 'Asia & Pacific', label: 'Auckland (NZ)', city: 'AUCKLAND', lat: -36.8485, lon: 174.7633, tz: 'NZST-12NZDT,M9.5.0,M4.1.0/3' },
+      { group: 'Middle East & Africa', label: 'Dubai (AE)', city: 'DUBAI', lat: 25.2048, lon: 55.2708, tz: 'GST-4' },
+      { group: 'Middle East & Africa', label: 'Istanbul (TR)', city: 'ISTANBUL', lat: 41.0082, lon: 28.9784, tz: 'TRT-3' },
+      { group: 'Middle East & Africa', label: 'Nairobi (KE)', city: 'NAIROBI', lat: -1.2921, lon: 36.8219, tz: 'EAT-3' },
+      { group: 'Middle East & Africa', label: 'Cape Town (ZA)', city: 'CAPE TOWN', lat: -33.9249, lon: 18.4241, tz: 'SAST-2' }
+    ];
+
+    function populateCityPresets() {
+      const sel = $('cfg-city-preset');
+      const groups = new Map();
+      CITY_PRESETS.forEach((p, idx) => {
+        if (!groups.has(p.group)) {
+          const og = document.createElement('optgroup');
+          og.label = p.group;
+          groups.set(p.group, og);
+          sel.appendChild(og);
+        }
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = p.label;
+        groups.get(p.group).appendChild(opt);
+      });
+    }
+
+    function syncCityPresetDropdown(city, tz) {
+      const sel = $('cfg-city-preset');
+      const upper = String(city || '').toUpperCase().trim();
+      const idx = CITY_PRESETS.findIndex(p => p.city === upper && (!tz || p.tz === tz));
+      sel.value = idx >= 0 ? String(idx) : '';
+    }
+
+    function onCityPresetSelected() {
+      const raw = $('cfg-city-preset').value;
+      if (raw === '') return;
+      const p = CITY_PRESETS[parseInt(raw, 10)];
+      if (!p) return;
+      applyPreset(p.city, p.lat, p.lon, p.tz);
+      $('setup-msg').textContent = 'Applied preset: ' + p.label + ' (' + p.lat + ', ' + p.lon + '). Click Save Directly to Watch.';
+    }
+
+    function applyTheme(mode) {
+      const dark = mode === 'dark';
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      const btn = $('btn-theme');
+      if (btn) {
+        btn.textContent = dark ? 'Light Mode' : 'Dark Mode';
+        btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      }
+    }
+
+    function initTheme() {
+      let saved = null;
+      try { saved = localStorage.getItem('casio-qrc-theme'); } catch (_) {}
+      if (saved === 'dark' || saved === 'light') {
+        applyTheme(saved);
+        return;
+      }
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const btn = $('btn-theme');
+      if (btn) {
+        btn.textContent = prefersDark ? 'Light Mode' : 'Dark Mode';
+        btn.setAttribute('aria-pressed', prefersDark ? 'true' : 'false');
+      }
+    }
+
+    function toggleTheme() {
+      const cur = document.documentElement.dataset.theme;
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const currentlyDark = cur ? (cur === 'dark') : prefersDark;
+      const next = currentlyDark ? 'light' : 'dark';
+      applyTheme(next);
+      try { localStorage.setItem('casio-qrc-theme', next); } catch (_) {}
+    }
+
+    populateCityPresets();
+    initTheme();
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -645,19 +828,54 @@
       if (open) $('cfg-pass').value = '';
     }
 
+    function resetWifiEditorState() {
+      editingWifiIdx = -1;
+      $('btn-wifi-add').textContent = 'Add / Update Network';
+      $('btn-wifi-cancel').style.display = 'none';
+      $('cfg-pass').placeholder = 'Leave blank to keep stored password on same SSID';
+    }
+
+    function cancelWifiEdit() {
+      resetWifiEditorState();
+      $('cfg-ssid').value = '';
+      $('cfg-pass').value = '';
+      $('cfg-wifi-open').checked = false;
+      toggleOpenWifi();
+      renderWifiList();
+      $('setup-msg').textContent = 'Edit canceled.';
+    }
+
+    function editWifiNetwork(idx) {
+      if (idx < 0 || idx >= wifiNetworks.length) return;
+      const n = wifiNetworks[idx];
+      editingWifiIdx = idx;
+      $('cfg-ssid').value = n.ssid;
+      $('cfg-pass').value = n.pass || '';
+      $('cfg-wifi-open').checked = !!n.clearPass;
+      $('cfg-pass').placeholder = (n.hasPass && !n.clearPass)
+        ? 'Leave blank to keep stored password (type new to replace)'
+        : 'Enter password (or check Open Wi-Fi)';
+      toggleOpenWifi();
+      $('btn-wifi-add').textContent = 'Update #' + (idx + 1);
+      $('btn-wifi-cancel').style.display = 'inline-flex';
+      renderWifiList();
+      $('cfg-ssid').focus();
+      $('setup-msg').textContent = 'Editing #' + (idx + 1) + ' (' + n.ssid + '). Click Update #' + (idx + 1) + ' or Save Directly to Watch.';
+    }
+
     function renderWifiList() {
       const box = $('wifi-list');
       box.textContent = '';
       if (!wifiNetworks.length) {
         const empty = document.createElement('div');
-        empty.style.cssText = 'font-size:12.5px;color:#55667e';
+        empty.style.cssText = 'font-size:12.5px;color:var(--muted)';
         empty.textContent = 'No saved Wi-Fi networks (offline mode). Type an SSID and password above and click Add / Update Network.';
         box.appendChild(empty);
         return;
       }
       wifiNetworks.forEach((n, idx) => {
         const row = document.createElement('div');
-        row.className = 'wifi-item';
+        row.className = 'wifi-item' + (idx === editingWifiIdx ? ' editing' : '');
         const meta = document.createElement('div');
         meta.className = 'wifi-item-meta';
         meta.textContent = '#' + (idx + 1) + ' ' + n.ssid;
@@ -669,6 +887,13 @@
 
         const acts = document.createElement('div');
         acts.className = 'wifi-item-actions';
+        const ed = document.createElement('button');
+        ed.type = 'button';
+        ed.className = 'btn sec';
+        ed.textContent = 'Edit';
+        ed.setAttribute('aria-label', 'Edit ' + n.ssid);
+        ed.onclick = () => editWifiNetwork(idx);
+        acts.appendChild(ed);
         if (idx > 0) {
           const up = document.createElement('button');
           up.type = 'button';
@@ -676,6 +901,7 @@
           up.textContent = 'Up';
           up.setAttribute('aria-label', 'Move ' + n.ssid + ' up');
           up.onclick = () => {
+            resetWifiEditorState();
             const tmp = wifiNetworks[idx - 1];
             wifiNetworks[idx - 1] = wifiNetworks[idx];
             wifiNetworks[idx] = tmp;
@@ -689,6 +915,7 @@
         rm.textContent = 'Remove';
         rm.setAttribute('aria-label', 'Remove ' + n.ssid);
         rm.onclick = () => {
+          resetWifiEditorState();
           wifiNetworks.splice(idx, 1);
           renderWifiList();
         };
@@ -705,6 +932,29 @@
       if (!ssid) return { ok: true, changed: false };
       const clearPass = $('cfg-wifi-open').checked;
       const pass = clearPass ? '' : $('cfg-pass').value;
+      if (editingWifiIdx >= 0 && editingWifiIdx < list.length) {
+        const collision = list.findIndex((n, i) => i !== editingWifiIdx && n.ssid === ssid);
+        if (collision >= 0) {
+          return { ok: false, error: 'That SSID is already in your saved list.' };
+        }
+        const renamed = list[editingWifiIdx].ssid !== ssid;
+        list[editingWifiIdx].ssid = ssid;
+        if (clearPass) {
+          list[editingWifiIdx].clearPass = true;
+          list[editingWifiIdx].pass = '';
+          list[editingWifiIdx].hasPass = false;
+        } else if (pass) {
+          list[editingWifiIdx].clearPass = false;
+          list[editingWifiIdx].pass = pass;
+          list[editingWifiIdx].hasPass = true;
+        } else if (renamed) {
+          // Never carry an old SSID's saved password across a rename.
+          list[editingWifiIdx].clearPass = true;
+          list[editingWifiIdx].pass = '';
+          list[editingWifiIdx].hasPass = false;
+        }
+        return { ok: true, changed: true };
+      }
       const idx = list.findIndex(n => n.ssid === ssid);
       if (idx >= 0) {
         if (clearPass) {
@@ -735,6 +985,7 @@
         $('setup-msg').textContent = res.error;
         return;
       }
+      resetWifiEditorState();
       $('cfg-ssid').value = '';
       $('cfg-pass').value = '';
       $('cfg-wifi-open').checked = false;
@@ -965,10 +1216,11 @@
       } else {
         wifiNetworks = [];
       }
+      syncCityPresetDropdown(cf.city, cf.tz);
+      resetWifiEditorState();
       $('cfg-ssid').value = '';
       $('cfg-pass').value = '';
       $('cfg-wifi-open').checked = false;
-      $('cfg-pass').placeholder = 'Leave blank to keep stored password on same SSID';
       toggleOpenWifi();
       renderWifiList();
       $('cfg-aod').value = cf.aod_s ?? 25;
@@ -1080,6 +1332,7 @@
             if (!n.clearPass && n.pass) n.hasPass = true;
             n.pass = '';
           });
+          resetWifiEditorState();
           $('cfg-ssid').value = '';
           $('cfg-pass').value = '';
           $('cfg-wifi-open').checked = false;

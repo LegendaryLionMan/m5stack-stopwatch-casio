@@ -81,6 +81,7 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
 .auth-row input{flex:1}
 .net-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .net-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid #334155;border-radius:8px;background:#0f172a;font-size:.84rem}
+.net-item.editing{border-color:#38bdf8;background:#172b4d}
 .net-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .net-acts{display:flex;gap:6px;flex-shrink:0}
 .net-acts button{padding:6px 10px;font-size:.78rem}
@@ -110,6 +111,10 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
   </div>
   <div class="card">
     <h2>Watch Configuration (NVS)</h2>
+    <label for="city_preset">City Preset (fills city, coordinates &amp; timezone)</label>
+    <select id="city_preset" onchange="applyCityPreset()">
+      <option value="">-- Choose a city preset --</option>
+    </select>
     <div class="row">
       <div><label>City Label (max 11)</label><input id="city" maxlength="11"></div>
       <div><label>POSIX Timezone</label><input id="tz"></div>
@@ -124,7 +129,8 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
     </div>
     <div class="btns" style="margin-top:6px;align-items:center">
       <label class="chk" style="margin-right:auto"><input id="wifi_open" type="checkbox" onchange="toggleOpenWifi()"> Open Wi-Fi (no password)</label>
-      <button type="button" class="sec" onclick="addOrUpdateWifi()">Add / Update Network</button>
+      <button type="button" class="sec" id="btn_wifi_add" onclick="addOrUpdateWifi()">Add / Update Network</button>
+      <button type="button" class="sec" id="btn_wifi_cancel" style="display:none" onclick="cancelWifiEdit()">Cancel</button>
     </div>
     <div id="wifi-list" class="net-list"></div>
     <div class="row">
@@ -156,6 +162,75 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
 const $ = id => document.getElementById(id);
 let sessionToken = '';
 let wifiNetworks = [];
+let editingWifiIdx = -1;
+
+const CITIES = [
+  ['Zurich','ZURICH',47.3769,8.5417,'CET-1CEST,M3.5.0,M10.5.0/3'],
+  ['Geneva','GENEVA',46.2044,6.1432,'CET-1CEST,M3.5.0,M10.5.0/3'],
+  ['London','LONDON',51.5072,-0.1276,'GMT0BST,M3.5.0/1,M10.5.0'],
+  ['Lisbon','LISBON',38.7223,-9.1393,'WET0WEST,M3.5.0/1,M10.5.0'],
+  ['Madrid','MADRID',40.4168,-3.7038,'CET-1CEST,M3.5.0,M10.5.0/3'],
+  ['Paris','PARIS',48.8566,2.3522,'CET-1CEST,M3.5.0,M10.5.0/3'],
+  ['Berlin','BERLIN',52.5200,13.4050,'CET-1CEST,M3.5.0,M10.5.0/3'],
+  ['New York','NEW YORK',40.7128,-74.0060,'EST5EDT,M3.2.0,M11.1.0'],
+  ['Chicago','CHICAGO',41.8781,-87.6298,'CST6CDT,M3.2.0,M11.1.0'],
+  ['Los Angeles','LOS ANGELES',34.0522,-118.2437,'PST8PDT,M3.2.0,M11.1.0'],
+  ['Sao Paulo','SAO PAULO',-23.5505,-46.6333,'BRT3'],
+  ['Tokyo','TOKYO',35.6762,139.6503,'JST-9'],
+  ['Singapore','SINGAPORE',1.3521,103.8198,'SGT-8'],
+  ['Sydney','SYDNEY',-33.8688,151.2093,'AEST-10AEDT,M10.1.0,M4.1.0/3']
+];
+(function(){
+  const sel = $('city_preset');
+  CITIES.forEach((c, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = c[0];
+    sel.appendChild(o);
+  });
+})();
+
+function applyCityPreset(){
+  const v = $('city_preset').value;
+  if (v === '') return;
+  const c = CITIES[parseInt(v, 10)];
+  if (!c) return;
+  $('city').value = c[1];
+  $('lat').value = c[2];
+  $('lon').value = c[3];
+  $('tz').value = c[4];
+}
+
+function resetWifiEdit(){
+  editingWifiIdx = -1;
+  $('btn_wifi_add').textContent = 'Add / Update Network';
+  $('btn_wifi_cancel').style.display = 'none';
+  $('pass').placeholder = 'Leave blank to retain';
+}
+
+function cancelWifiEdit(){
+  resetWifiEdit();
+  $('ssid').value = '';
+  $('pass').value = '';
+  $('wifi_open').checked = false;
+  toggleOpenWifi();
+  renderWifiList();
+}
+
+function editWifi(idx){
+  if (idx < 0 || idx >= wifiNetworks.length) return;
+  const n = wifiNetworks[idx];
+  editingWifiIdx = idx;
+  $('ssid').value = n.ssid;
+  $('pass').value = n.pass || '';
+  $('wifi_open').checked = !!n.clearPass;
+  $('pass').placeholder = (n.hasPass && !n.clearPass) ? 'Blank keeps saved key' : 'Enter password';
+  toggleOpenWifi();
+  $('btn_wifi_add').textContent = 'Update #' + (idx + 1);
+  $('btn_wifi_cancel').style.display = 'inline-block';
+  renderWifiList();
+  $('ssid').focus();
+}
 
 function authHeaders(extra){
   const h = Object.assign({}, extra || {});
@@ -181,19 +256,26 @@ function renderWifiList(){
   }
   wifiNetworks.forEach((n, idx) => {
     const row = document.createElement('div');
-    row.className = 'net-item';
+    row.className = 'net-item' + (idx === editingWifiIdx ? ' editing' : '');
     const meta = document.createElement('div');
     meta.className = 'net-meta';
     const badge = n.clearPass ? 'Open' : (n.pass ? 'New key' : (n.hasPass ? 'Saved' : 'Open'));
     meta.textContent = '#' + (idx + 1) + ' ' + n.ssid + ' (' + badge + ')';
     const acts = document.createElement('div');
     acts.className = 'net-acts';
+    const ed = document.createElement('button');
+    ed.type = 'button';
+    ed.className = 'sec';
+    ed.textContent = 'Edit';
+    ed.onclick = () => editWifi(idx);
+    acts.appendChild(ed);
     if (idx > 0) {
       const up = document.createElement('button');
       up.type = 'button';
       up.className = 'sec';
       up.textContent = 'Up';
       up.onclick = () => {
+        resetWifiEdit();
         const tmp = wifiNetworks[idx - 1];
         wifiNetworks[idx - 1] = wifiNetworks[idx];
         wifiNetworks[idx] = tmp;
@@ -206,6 +288,7 @@ function renderWifiList(){
     rm.className = 'warn';
     rm.textContent = 'Remove';
     rm.onclick = () => {
+      resetWifiEdit();
       wifiNetworks.splice(idx, 1);
       renderWifiList();
     };
@@ -221,24 +304,48 @@ function foldCurrentWifiInput(){
   if (!ssid) return true;
   const open = $('wifi_open').checked;
   const pass = open ? '' : $('pass').value;
-  const idx = wifiNetworks.findIndex(n => n.ssid === ssid);
-  if (idx >= 0) {
-    if (open) {
-      wifiNetworks[idx].clearPass = true;
-      wifiNetworks[idx].pass = '';
-      wifiNetworks[idx].hasPass = false;
-    } else if (pass) {
-      wifiNetworks[idx].clearPass = false;
-      wifiNetworks[idx].pass = pass;
-      wifiNetworks[idx].hasPass = true;
-    }
-  } else {
-    if (wifiNetworks.length >= 5) {
-      $('msg').textContent = 'Maximum 5 Wi-Fi networks saved. Remove one first.';
+  if (editingWifiIdx >= 0 && editingWifiIdx < wifiNetworks.length) {
+    const dup = wifiNetworks.findIndex((n, i) => i !== editingWifiIdx && n.ssid === ssid);
+    if (dup >= 0) {
+      $('msg').textContent = 'That SSID is already in your saved list.';
       return false;
     }
-    wifiNetworks.push({ ssid, hasPass: !open && !!pass, pass, clearPass: open });
+    const renamed = wifiNetworks[editingWifiIdx].ssid !== ssid;
+    wifiNetworks[editingWifiIdx].ssid = ssid;
+    if (open) {
+      wifiNetworks[editingWifiIdx].clearPass = true;
+      wifiNetworks[editingWifiIdx].pass = '';
+      wifiNetworks[editingWifiIdx].hasPass = false;
+    } else if (pass) {
+      wifiNetworks[editingWifiIdx].clearPass = false;
+      wifiNetworks[editingWifiIdx].pass = pass;
+      wifiNetworks[editingWifiIdx].hasPass = true;
+    } else if (renamed) {
+      wifiNetworks[editingWifiIdx].clearPass = true;
+      wifiNetworks[editingWifiIdx].pass = '';
+      wifiNetworks[editingWifiIdx].hasPass = false;
+    }
+  } else {
+    const idx = wifiNetworks.findIndex(n => n.ssid === ssid);
+    if (idx >= 0) {
+      if (open) {
+        wifiNetworks[idx].clearPass = true;
+        wifiNetworks[idx].pass = '';
+        wifiNetworks[idx].hasPass = false;
+      } else if (pass) {
+        wifiNetworks[idx].clearPass = false;
+        wifiNetworks[idx].pass = pass;
+        wifiNetworks[idx].hasPass = true;
+      }
+    } else {
+      if (wifiNetworks.length >= 5) {
+        $('msg').textContent = 'Maximum 5 Wi-Fi networks saved. Remove one first.';
+        return false;
+      }
+      wifiNetworks.push({ ssid, hasPass: !open && !!pass, pass, clearPass: open });
+    }
   }
+  resetWifiEdit();
   $('ssid').value = '';
   $('pass').value = '';
   $('wifi_open').checked = false;
@@ -350,6 +457,9 @@ async function loadAll(){
   } else {
     wifiNetworks = [];
   }
+  const matchCity = CITIES.findIndex(c => c[1] === String(cf.city || '').toUpperCase().trim() && (!cf.tz || c[4] === cf.tz));
+  $('city_preset').value = matchCity >= 0 ? String(matchCity) : '';
+  resetWifiEdit();
   $('ssid').value = '';
   $('pass').value = '';
   $('wifi_open').checked = false;

@@ -189,6 +189,43 @@ test('the owner hub manages multiple saved Wi-Fi networks safely', async () => {
       { ssid: 'Home<1>', clear_pass: false },
       { ssid: 'SecondHouse', clear_pass: false, pass: 'NewHouseKey!' }
     ]);
+
+    // Edit existing network password on the same SSID, then rename it without carrying old password.
+    await page.getByRole('button', { name: 'Edit SecondHouse', exact: true }).click();
+    await page.locator('#cfg-pass').fill('UpdatedKey!');
+    await page.getByRole('button', { name: 'Update #2', exact: true }).click();
+    await page.getByRole('button', { name: 'Edit SecondHouse', exact: true }).click();
+    await page.locator('#cfg-ssid').fill('RenamedHouse');
+    await page.locator('#cfg-pass').fill('');
+    await page.getByRole('button', { name: 'Update #2', exact: true }).click();
+
+    // Pick a city from the world presets dropdown and verify label, coordinates & timezone.
+    await page.locator('#cfg-city-preset').selectOption({ label: 'Lisbon (PT)' });
+    assert.equal(await page.locator('#cfg-city').inputValue(), 'LISBON');
+    assert.equal(await page.locator('#hero-city').textContent(), 'LISBON');
+    assert.equal(await page.locator('#cfg-tz').inputValue(), 'WET0WEST,M3.5.0/1,M10.5.0');
+    assert.equal(await page.locator('#cfg-lat').inputValue(), '38.7223');
+    assert.equal(await page.locator('#cfg-lon').inputValue(), '-9.1393');
+
+    await page.getByRole('button', { name: 'Save Directly to Watch', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('setup-msg').textContent.includes('Saved persistently'));
+    assert.deepEqual(savedBody.wifi_networks, [
+      { ssid: 'Home<1>', clear_pass: false },
+      { ssid: 'RenamedHouse', clear_pass: true }
+    ]);
+
+    // Toggle Dark / Light theme cleanly and verify state + aria-pressed.
+    const themeBtn = page.locator('#btn-theme');
+    const firstPressed = await themeBtn.getAttribute('aria-pressed');
+    await themeBtn.click();
+    const afterFirst = await page.evaluate(() => document.documentElement.dataset.theme);
+    assert.equal(afterFirst, firstPressed === 'true' ? 'light' : 'dark');
+    assert.equal(await themeBtn.getAttribute('aria-pressed'), afterFirst === 'dark' ? 'true' : 'false');
+    await themeBtn.click();
+    const afterSecond = await page.evaluate(() => document.documentElement.dataset.theme);
+    assert.equal(afterSecond, afterFirst === 'dark' ? 'light' : 'dark');
+    assert.equal(await themeBtn.getAttribute('aria-pressed'), afterSecond === 'dark' ? 'true' : 'false');
+
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
