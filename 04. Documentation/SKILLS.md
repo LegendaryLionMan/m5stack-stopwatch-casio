@@ -4,6 +4,8 @@ Skills under `.agents/skills/` travel with the template and are mirrored byte-fo
 
 | Template skill | Origin | Reusable scope |
 |---|---|---|
+| [stopwatch-visual-audit](../.agents/skills/stopwatch-visual-audit/SKILL.md) | Fleet visual checks | Audit banners, release hooks, badge and gallery consistency. |
+| [stopwatch-screen-map](../.agents/skills/stopwatch-screen-map/SKILL.md) | Shared map generator | Maintain dial coordinates, accessible descriptions and offline QRC callouts. |
 | [stopwatch-project](../.agents/skills/stopwatch-project/SKILL.md) | Written for this boilerplate. | Project kickoff (`init`/`new`), stage handoff, requirements, test evidence, and release preparation. |
 | [maintain-project-docs](../.agents/skills/maintain-project-docs/SKILL.md) | StopWatch doc-sync & SemVer gate. | Automatic doc-sync trigger matrix, banner/QA gallery refresh, tidy handoff, and SemVer version parity. |
 | [boilerplate-upgrade](../.agents/skills/boilerplate-upgrade/SKILL.md) | Cross-boilerplate lineage & upgrade workflow. | Version status checks, changelog upgrade-notes review, safe 3-way manifest upgrades, pre-boilerplate adoption, and registry updates. |

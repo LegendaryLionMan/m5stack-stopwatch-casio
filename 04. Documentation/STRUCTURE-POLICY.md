@@ -78,3 +78,7 @@ This policy keeps **M5Stack StopWatch** repositories organized when multiple hum
 | **AP4** | Orphan backup directories (`*-backup/`, `*-copy/`) | Bloat and duplicate symbol matches | Rely on Git work branches and tags — never copy folders inside the repo |
 | **AP5** | Hardcoded personal or local paths (`C:\Users\<user>\...`, `C:\dev\...`) | Breaks on CI and other developers' machines | Resolve paths dynamically via `Path(__file__)`; checked by `tools/security_audit.py` |
 | **AP6** | Divergent `.agents/skills/` vs `.github/skills/` | Different harnesses follow conflicting instructions | Edit both identically; verified by `project.py check` and `test_hygiene.py` |
+
+## Visual sources
+
+Shared tools own `tools/check_visuals.py` and `tools/screen-map.css`. Each app owns `tools/screen-map.json`, `tools/visual-lock.json` and the generated `screen-elements-map.png` in its documentation folder. Keep app-specific gallery and banner paths in project-status.json.

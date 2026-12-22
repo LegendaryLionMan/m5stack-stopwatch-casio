@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+- Generate the numbered README and offline card from one dial capture. Check visual drift, printed output and accessible tap targets in CI.
+- Render the connected clock at 2240 × 720 in the existing docs path on each release.
+
 ## [v1.1.1] - 2026-12-17
 
 ### Changed

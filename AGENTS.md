@@ -95,3 +95,12 @@ Read relevant skills before modifying matching subsystems:
 
 - Start every session with `python tools/project.py status` and `python tools/project.py doctor` (automatically checks online `origin/main`, latest upstream boilerplate release, and GitHub `in-work` locks). Pull/rebase first if behind `origin/main`, and use `git config --local core.hooksPath .githooks` so `.githooks/pre-push` blocks pushes to stale branches or directly to `main`.
 - Use [stopwatch-project](.agents/skills/stopwatch-project/SKILL.md), [boilerplate-upgrade](.agents/skills/boilerplate-upgrade/SKILL.md), and [boilerplate-contribute](.agents/skills/boilerplate-contribute/SKILL.md); coordinate concurrent edits or physical watch flashing with `python tools/project.py lock` / `unlock`.
+
+## Screen guide and artwork (VIS-001)
+
+Use [stopwatch-screen-map](.agents/skills/stopwatch-screen-map/SKILL.md) and [stopwatch-visual-audit](.agents/skills/stopwatch-visual-audit/SKILL.md).
+Follow the configured paths in project-status.json. The release hook uses `tools/check_visuals.py --render-banner` for this app.
+
+**Warning.** Regeneration overwrites tracked assets. Keep the eight native captures. The README uses six alternate states and the main map uses the connected clock.
+
+Run `python tools/check_visuals.py` and `python tools/check_owner_card.py --responsive` before handoff. Keep the README guide and QRC generated from one source.

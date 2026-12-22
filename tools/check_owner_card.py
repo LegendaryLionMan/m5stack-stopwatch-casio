@@ -43,13 +43,63 @@ def browser_path():
     raise ValueError("Install Chrome or Chromium, or set STOPWATCH_CHROME to its executable.")
 
 
+def check_responsive(card):
+    """Exercise actual default views and both print handler styles with Playwright."""
+    from playwright.sync_api import sync_playwright
+
+    errors = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=browser_path())
+        try:
+            page = browser.new_page(reduced_motion="reduce")
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("requestfailed", lambda req: errors.append(req.url[:120]))
+            page.route(re.compile(r"^https?://"), lambda route: route.abort())
+            page.add_init_script("window.printCalls = 0; window.print = () => window.printCalls++")
+            page.goto(card.as_uri())
+            for width in (360, 390, 768, 1024, 1120, 1440):
+                page.set_viewport_size({"width": width, "height": 920})
+                page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
+                issues = page.evaluate("""() => {
+                    const controls = [...document.querySelectorAll('button, a[href], input, select, summary')];
+                    const tiny = controls.filter(node => {
+                      const box = node.getBoundingClientRect();
+                      return box.width > 0 && (box.width < 43.95 || box.height < 43.95);
+                    });
+                    const overflow = [document.documentElement, ...document.querySelectorAll('.llm-map, .sm-row')]
+                      .some(el => el.scrollWidth > el.clientWidth);
+                    return {overflow, tiny: tiny.map(el => el.textContent.trim().slice(0, 40)),
+                      broken: [...document.images].some(im => im.complete && !im.naturalWidth)};
+                }""")
+                if any(issues.values()):
+                    errors.append(f"{width}px: {issues}")
+            button = page.locator('button[onclick="window.print()"], button#print')
+            button.focus()
+            page.keyboard.press("Enter")
+            if page.evaluate("window.printCalls") != 1:
+                errors.append("Expected one keyboard print request")
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "card.pdf"
+                page.pdf(path=str(path), format="A4", print_background=True)
+                _validate_pdf(path)
+        finally:
+            browser.close()
+    if errors:
+        raise ValueError(str(errors))
+    print("Responsive owner card passed at six widths.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--responsive", action="store_true", help="Test six widths using Playwright")
+    args = parser.parse_args()
     try:
         quick_ref = _owner_card_rel_path()
         check_owner_card(ROOT, quick_ref=quick_ref)
-        check_browser(quick_ref=quick_ref)
+        if args.responsive:
+            check_responsive(ROOT / quick_ref)
+        else:
+            check_browser(quick_ref=quick_ref)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Owner card check failed: {error}\n")
 
@@ -67,13 +117,22 @@ def _validate_layout(layout, viewport_columns):
     return strict_overview
 
 
-def _validate_pdf(pdf_path, strict_overview):
+def _validate_pdf(pdf_path):
     pages = len(re.findall(rb"/Type\s*/Page\b", pdf_path.read_bytes()))
-    if strict_overview and pages != 1:
+    if pages != 1:
         raise ValueError(f"The owner card printed {pages} pages. Expected one.")
-    if pages < 1:
-        raise ValueError("The owner card printed zero pages.")
-    print("Owner card prints on one page." if pages == 1 else f"Custom owner card prints ({pages} pages).")
+    print("Owner card prints on one page.")
+
+
+PRINT_PROBE = """function testPrintAction() {
+  const button = document.querySelector('button[onclick="window.print()"],button#print');
+  if (!button || button.disabled) return false;
+  const original = window.print;
+  let calls = 0;
+  window.print = () => { calls += 1; };
+  try { button.click(); } finally { window.print = original; }
+  return calls === 1;
+}"""
 
 
 def _check_with_playwright(card, chrome, directory):
@@ -82,7 +141,6 @@ def _check_with_playwright(card, chrome, directory):
     except ImportError:
         return False
 
-    strict_overview = False
     pdf = directory / "card.pdf"
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chrome, headless=True)
@@ -91,7 +149,7 @@ def _check_with_playwright(card, chrome, directory):
             for viewport, expected_columns in ((390, 1), (1120, 2)):
                 page.set_viewport_size({"width": viewport, "height": 850})
                 page.goto(card.as_uri(), wait_until="load")
-                layout = page.evaluate("""() => {
+                layout = page.evaluate("""() => {""" + PRINT_PROBE + """
                   const overview = document.querySelector('.overview');
                   return {
                     hasOverview: Boolean(overview),
@@ -99,14 +157,14 @@ def _check_with_playwright(card, chrome, directory):
                     documentWidth: document.documentElement.scrollWidth,
                     clientWidth: document.documentElement.clientWidth,
                     controlCount: document.querySelectorAll('dt').length,
-                    printAction: Boolean(document.querySelector('button[onclick="window.print()"]')),
+                    printAction: testPrintAction(),
                   };
                 }""")
-                strict_overview = _validate_layout(layout, expected_columns)
+                _validate_layout(layout, expected_columns)
             page.pdf(path=str(pdf))
         finally:
             browser.close()
-    _validate_pdf(pdf, strict_overview)
+    _validate_pdf(pdf)
     return True
 
 
@@ -125,7 +183,7 @@ def check_browser(quick_ref=None):
 
         html = card.read_text(encoding="utf-8")
         probe = """
-<script>
+<script>""" + PRINT_PROBE + """
 const result = document.createElement('output');
 result.id = 'owner-card-qa';
 const overview = document.querySelector('.overview');
@@ -135,14 +193,13 @@ result.textContent = JSON.stringify({
   documentWidth: document.documentElement.scrollWidth,
   clientWidth: document.documentElement.clientWidth,
   controlCount: document.querySelectorAll('dt').length,
-  printAction: Boolean(document.querySelector('button[onclick="window.print()"]'))
+  printAction: testPrintAction()
 });
 document.body.append(result);
 </script>
 """
         page = directory / "probe.html"
         page.write_text(html.replace("</body>", probe + "</body>"), encoding="utf-8")
-        strict_overview = None
         for viewport, expected_columns in ((390, 1), (1120, 2)):
             result = browser(f"--window-size={viewport},850", "--dump-dom", page.as_uri())
             if not result.stdout.strip():
@@ -153,14 +210,14 @@ document.body.append(result);
             match = re.search(r'<output id="owner-card-qa">(.*?)</output>', result.stdout)
             if not match:
                 raise ValueError("The owner card layout probe is missing from Chromium's DOM output.")
-            strict_overview = _validate_layout(json.loads(match[1]), expected_columns)
+            _validate_layout(json.loads(match[1]), expected_columns)
 
         pdf = directory / "card.pdf"
         result = browser("--no-pdf-header-footer", f"--print-to-pdf={pdf}", card.as_uri())
         if not pdf.is_file() or pdf.stat().st_size == 0:
             detail = result.stderr.strip() or "no browser diagnostics"
             raise ValueError(f"Chromium exited successfully without a print PDF ({chrome}): {detail}")
-        _validate_pdf(pdf, bool(strict_overview))
+        _validate_pdf(pdf)
 
 
 if __name__ == "__main__":

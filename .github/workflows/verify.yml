@@ -44,6 +44,9 @@ jobs:
           python tools/security_gate.py --profile stopwatch --offline --fail-on high
           python -B -m unittest discover -s "03. Testing/host" -p "test_*.py" -v
           python tools/check_documentation.py
+          python tools/check_visuals.py
+          python -m pip install playwright
+          python tools/check_owner_card.py --responsive
           python tools/check_documentation.py --advisory >> "$GITHUB_STEP_SUMMARY"
       - name: Run native SDL2 tests & pixel-exact QA
         run: pwsh -NoProfile -File tools/qa_native.ps1

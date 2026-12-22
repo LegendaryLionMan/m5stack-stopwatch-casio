@@ -70,3 +70,7 @@ flowchart LR
 3. **Hardware Benchmarking, Packaging & Web Flasher**:
    - Add an optional `-D STOPWATCH_BENCH=1` PlatformIO build environment (off in release) emitting `BENCH {...}` metrics and benchmark via `python tools/bench_hw.py --port COMx --out baseline.json --compare ...` (redacts `WPA2:`/`Setup key:` lines immediately, retains startup lines, handles `esptool v5` flags, and verifies correlated `SW1` replies).
    - Package flashable `*-firmware.bin` (app-only), `*-merged.bin` (Fresh Install — overwrites `0x9000–0xDFFF` NVS), `release-metadata.json`, and `SHA256SUMS.txt` via `python tools/release_package.py --version vX.Y.Z --all`. Browser flashing via `.github/workflows/pages.yml` requires explicit Fresh Install NVS-wipe acknowledgement; use `python tools/flash_update.py` (`project.py update`) for verified data-preserving OTA-slot updates.
+
+## Screen guide review
+
+If a control changes, compare the numbered guide with its firmware action. A simulator capture alone cannot confirm touch or button behavior on hardware.

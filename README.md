@@ -26,13 +26,33 @@
 
 ---
 
+<!-- screen-map:start -->
 ## Screen Elements Map
 
-Everything you see on the main **Clock Mode (Live)** screen at a glance:
-
 <p align="center">
-  <img src="docs/screen-elements-map.png" alt="Annotated Clock Mode Screen Elements Map showing all 12 dial elements" width="100%">
+  <img src="docs/screen-elements-map.png" width="100%" alt="Casio F-91W · Clock · live view with numbered features listed below">
 </p>
+
+<details>
+<summary>Read the numbered screen guide</summary>
+
+1. **Mode** — Press Left to cycle through clock, alarm, chrono, timer and system.
+2. **Battery and humidity** — The three-cell icon shows charge. %RH shows relative humidity.
+3. **Wi-Fi signal** — Check reception beside the Wi-Fi icon during a sync.
+4. **Time and chime** — Read hours, minutes and seconds. The bell marks the hourly chime.
+5. **Backlight** — Tap the upper or main dial for the blue backlight.
+6. **Moon phase** — The small sphere shows the current lunar phase.
+7. **City and date** — Find the city above the weekday and day of the month.
+8. **Time format** — 24H indicates a 24-hour clock. Other modes use this space for status.
+9. **Steps and Bluetooth** — Read the step count below the Bluetooth symbol.
+10. **Sun and wind** — Check sunrise, sunset and wind speed above the 24-hour strip.
+11. **Forecast** — Press Right to cycle through now, +3 h, +6 h and +12 h.
+12. **Temperature** — The lower display pairs degrees Celsius with a weather icon.
+
+Tap the screen or press either button to silence a ringing alarm or timer. In chrono mode, press Right to start or pause.
+
+</details>
+<!-- screen-map:end -->
 
 ---
 
