@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CASIO F-91W — Offline LVGL 9.6 WebAssembly Simulator</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b1220;
+      --surface: #131c2e;
+      --ink: #e6eef9;
+      --muted: #9eb0c8;
+      --border: #324461;
+      --blue: #226be0;
+      --teal: #137f8e;
+      font: 14.5px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #f3f6fa; --surface: #fff; --ink: #111822; --muted: #4b5a6d; --border: #c9d5e6; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--ink); }
+    main { max-width: 960px; margin: 0 auto; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+    h1 { margin: 0; font-size: 1.35rem; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #103223; color: #86efac; border: 1px solid #1e6b45; }
+    .layout { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; align-items: start; }
+    canvas { width: min(420px, 100%); height: auto; aspect-ratio: 1 / 1; border-radius: 50%; background: #000; border: 3px solid #256ce0; cursor: pointer; display: block; margin: 0 auto; }
+    .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    button, a.btn {
+      cursor: pointer; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
+      min-height: 44px; min-width: 44px; font: 700 13.5px/1.2 inherit;
+      background: var(--surface); color: var(--ink); text-decoration: none;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    button.teal { background: var(--teal); border-color: var(--teal); color: #fff; }
+    button:focus-visible, a.btn:focus-visible { outline: 3px solid #38bdf8; outline-offset: 2px; }
+    .note { color: var(--muted); font-size: 13px; margin-top: 12px; }
+    @media (max-width: 780px) { .layout { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>CASIO F-91W · Pixel-Identical LVGL 9.6 WASM Simulator</h1>
+        <div id="status" style="color:var(--muted);font-size:13px">Loading embedded WebAssembly binary...</div>
+      </div>
+      <span class="badge">100% Offline Ready</span>
+    </header>
+    <section class="card">
+      <div class="layout">
+        <canvas id="watch" width="468" height="468" role="img" aria-label="Casio F-91W WebAssembly watch display"></canvas>
+        <div>
+          <div class="controls">
+            <button class="primary" id="btn-a">Left: Mode (A)</button>
+            <button class="primary" id="btn-b">Right: Action (B)</button>
+            <button id="btn-h">Hold Right (H)</button>
+            <button class="teal" id="btn-el">EL Light (L)</button>
+            <button id="btn-r3l">Row-3 Left</button>
+            <button id="btn-r3r">Row-3 Right</button>
+            <button id="btn-flick">Wrist Flick (Lap)</button>
+            <button id="btn-aod">AOD Dim (O)</button>
+            <button id="btn-seg">CASIo Test</button>
+            <a class="btn" href="quick-reference.html">Back to QRC</a>
+          </div>
+          <p class="note">
+            This page embeds the compiled <strong>C++ LVGL 9.6</strong> firmware UI with zero network requests. Use <strong>Save Page As</strong> to run it 100% offline from disk.<br>
+            Keyboard: <code>A</code> Mode · <code>B</code> Right tap · <code>H</code> Hold Right · <code>L</code> EL · <code>O</code> AOD · <code>S</code> Row-3.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>/*__WASM_SIM_JS__*/</script>
+  <script>
+    (async function () {
+      const status = document.getElementById('status');
+      const canvas = document.getElementById('watch');
+      const ctx = canvas.getContext('2d');
+      if (typeof CasioWasmSim !== 'function') {
+        status.textContent = 'WASM bundle missing — build with python tools/build_wasm_sim.py.';
+        return;
+      }
+      const mod = await CasioWasmSim();
+      const ok = mod._sim_init();
+      if (!ok) {
+        status.textContent = 'Failed to initialize LVGL display.';
+        return;
+      }
+      const size = mod._sim_fb_size();
+      const ptr = mod._sim_fb_ptr();
+      const img = ctx.createImageData(size, size);
+      function syncClock() {
+        const d = new Date();
+        mod._sim_set_clock(d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getDay(), d.getHours(), d.getMinutes(), d.getSeconds());
+      }
+      function blit() {
+        const src = mod.HEAPU8.subarray(ptr, ptr + size * size * 4);
+        img.data.set(src);
+        ctx.putImageData(img, 0, 0);
+      }
+      syncClock();
+      setInterval(syncClock, 1000);
+      let last = performance.now();
+      function frame(ts) {
+        const dt = Math.min(100, Math.max(1, Math.round(ts - last)));
+        last = ts;
+        mod._sim_tick(dt);
+        blit();
+        requestAnimationFrame(frame);
+      }
+      status.textContent = 'Running compiled C++ LVGL 9.6 UI in WebAssembly.';
+      requestAnimationFrame(frame);
+
+      document.getElementById('btn-a').onclick = () => mod._sim_btn_a();
+      document.getElementById('btn-b').onclick = () => mod._sim_btn_b_short();
+      document.getElementById('btn-h').onclick = () => mod._sim_btn_b_hold();
+      document.getElementById('btn-el').onclick = () => mod._sim_toggle_el();
+      document.getElementById('btn-r3l').onclick = () => mod._sim_tap(160, 296);
+      document.getElementById('btn-r3r').onclick = () => mod._sim_tap(308, 296);
+      document.getElementById('btn-flick').onclick = () => mod._sim_flick_lap();
+      document.getElementById('btn-aod').onclick = () => mod._sim_toggle_aod();
+      document.getElementById('btn-seg').onclick = () => mod._sim_seg_test();
+      canvas.addEventListener('click', ev => {
+        const r = canvas.getBoundingClientRect();
+        const x = Math.round((ev.clientX - r.left) * (size / r.width));
+        const y = Math.round((ev.clientY - r.top) * (size / r.height));
+        mod._sim_tap(x, y);
+      });
+      document.addEventListener('keydown', ev => {
+        const k = ev.key.toLowerCase();
+        if (k === 'a') mod._sim_btn_a();
+        else if (k === 'b') mod._sim_btn_b_short();
+        else if (k === 'h') mod._sim_btn_b_hold();
+        else if (k === 'l') mod._sim_toggle_el();
+        else if (k === 'o') mod._sim_toggle_aod();
+        else if (k === 's') mod._sim_tap(160, 296);
+      });
+    })();
+  </script>
+</body>
+</html>

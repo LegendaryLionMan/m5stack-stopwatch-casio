@@ -226,7 +226,7 @@
       margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
       background: var(--surface-alt); border: 1px solid var(--border); color: var(--banner-ink);
     }
-    .telem-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+    .telem-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
     .telem-box {
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px;
     }
@@ -283,6 +283,34 @@
       :root:not([data-theme="light"]) .theme-btn .icon-moon { display: none; }
       :root:not([data-theme="light"]) .theme-btn .icon-sun { display: block; }
     }
+    .pw-wrap { display: flex; gap: 6px; align-items: stretch; }
+    .pw-wrap input { flex: 1; min-width: 0; }
+    .eye-btn { min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 12px; }
+    .scan-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .scan-chip {
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface-alt);
+      color: var(--btn-sec-ink); border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600;
+    }
+    .scan-chip:hover { border-color: var(--blue); }
+    .qr-card {
+      margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--surface-alt); display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+    }
+    .qr-box { background: #fff; padding: 8px; border-radius: 8px; border: 1px solid #cbd5e1; line-height: 0; }
+    .qr-box svg { width: 148px; height: 148px; display: block; }
+    .sim-layout { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; align-items: start; }
+    .sim-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    #sim-canvas {
+      width: min(360px, 100%); height: auto; aspect-ratio: 1 / 1; border-radius: 50%;
+      background: #000; border: 3px solid #256ce0; cursor: pointer; touch-action: manipulation;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+    .sim-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .sim-controls .btn { min-height: 44px; }
+    .sim-hint { font-size: 12.5px; color: var(--muted); margin-top: 10px; line-height: 1.45; }
+    @media (max-width: 780px) {
+      .sim-layout { grid-template-columns: 1fr; }
+    }
 
     @media (max-width: 820px) {
       .controls-grid, .modes-grid, .form-grid, .telem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -295,7 +323,7 @@
       @page { size: auto; margin: 9mm; }
       :root { background: #fff; font-size: 9pt; line-height: 1.32; }
       body { max-width: none; padding: 0; }
-      .nav-bar, #tab-setup, #tab-live { display: none !important; }
+      .nav-bar, #tab-setup, #tab-live, #tab-sim { display: none !important; }
       #tab-qrc { display: block !important; }
       .hero { background: #080c14; -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 10px 14px; }
       .card, .diagram-card, figure, table { border-color: #9bb0cb; }
@@ -378,6 +406,7 @@
       <button class="tab-btn active" data-tab="qrc" role="tab" aria-selected="true">Quick Reference Card</button>
       <button class="tab-btn" data-tab="setup" role="tab" aria-selected="false">Configure Watch</button>
       <button class="tab-btn" data-tab="live" role="tab" aria-selected="false">Live Status &amp; Logs</button>
+      <button class="tab-btn" data-tab="sim" role="tab" aria-selected="false">Try Watch</button>
     </div>
     <div class="conn-bar">
       <span id="conn-badge" class="conn-dot">Not connected</span>
@@ -557,7 +586,10 @@
           <label for="http-host">Watch Hotspot Address &amp; Setup Key (Optional HTTP Link)</label>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="http-host" style="flex:1.2;min-width:160px" value="http://192.168.4.1" placeholder="http://192.168.4.1">
-            <input id="http-token" type="password" style="flex:1;min-width:130px" placeholder="On-watch Setup Key">
+            <div class="pw-wrap" style="flex:1;min-width:170px">
+              <input id="http-token" type="password" placeholder="On-watch Setup Key">
+              <button type="button" class="btn sec eye-btn" onclick="togglePasswordVisibility('http-token', this)" aria-pressed="false" aria-label="Show setup key">Show</button>
+            </div>
             <button class="btn sec" onclick="connectHttp()">Connect HTTP</button>
           </div>
           <small>Hold Right button on System Page 3 to start WPA2 hotspot <code>CASIO-SW-...</code>, join with the shown password, and enter the on-watch Setup Key.</small>
@@ -595,10 +627,14 @@
           <label for="cfg-ssid">Wi-Fi Network Name (SSID)</label>
           <input id="cfg-ssid" list="scan-list" placeholder="Home Wi-Fi SSID (blank for offline)">
           <datalist id="scan-list"></datalist>
+          <div id="scan-chips" class="scan-chips" aria-label="Nearby Wi-Fi networks"></div>
         </div>
         <div class="field">
           <label for="cfg-pass">Wi-Fi Password</label>
-          <input id="cfg-pass" type="password" placeholder="Leave blank to keep stored password on same SSID">
+          <div class="pw-wrap">
+            <input id="cfg-pass" type="password" placeholder="Leave blank to keep stored password on same SSID">
+            <button type="button" class="btn sec eye-btn" onclick="togglePasswordVisibility('cfg-pass', this)" aria-pressed="false" aria-label="Show Wi-Fi password">Show</button>
+          </div>
         </div>
         <div class="field">
           <label for="cfg-aod">Always-On Dim Delay (seconds, 0 = off)</label>
@@ -669,6 +705,9 @@
         <button class="btn teal" onclick="generateHeaderFile()">Generate Offline Header Snippet</button>
       </div>
       <div id="setup-msg" class="status-banner">Ready — connect via USB (Chrome/Edge), Watch HTTP Portal, or export a config header below.</div>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+        <button type="button" class="btn sec" id="btn-copy-header" style="display:none" onclick="copyHeaderSnippet()">Copy Snippet</button>
+      </div>
       <pre id="header-preview" class="header-code" style="display:none"></pre>
     </div>
   </section>
@@ -697,9 +736,53 @@
         <div class="telem-box"><div class="k">Steps (IMU)</div><div id="t-steps" class="v">--</div></div>
         <div class="telem-box"><div class="k">Wi-Fi / RSSI</div><div id="t-wifi" class="v">--</div></div>
         <div class="telem-box"><div class="k">RAM / CPU</div><div id="t-mem" class="v">--</div></div>
+        <div class="telem-box"><div class="k">Watch Clock / Drift</div><div id="t-clock" class="v">--</div></div>
+        <div class="telem-box"><div class="k">Next Alarm / FW</div><div id="t-alarm-fw" class="v">--</div></div>
+      </div>
+      <div id="portal-qr-card" class="qr-card" style="display:none">
+        <div id="portal-qr-box" class="qr-box"></div>
+        <div>
+          <strong style="display:block;margin-bottom:4px">Scan to Join Watch Hotspot (USB-only)</strong>
+          <div id="portal-qr-meta" style="font-size:13px;color:var(--muted)"></div>
+          <small style="display:block;margin-top:4px;color:var(--muted)">QR code stays strictly offline inside this browser and is only shown over direct USB.</small>
+        </div>
       </div>
       <div id="t-health" class="status-banner" style="margin-top:10px">Connect watch over USB or HTTP Portal to inspect live battery, steps, crash health, and event logs.</div>
       <div id="live-logs" class="log-box">Waiting for watch logs...</div>
+    </div>
+  </section>
+
+  <!-- TAB 4: INTERACTIVE OFFLINE WATCH SIMULATOR -->
+  <section id="tab-sim" class="tab-panel">
+    <h2>Interactive Casio F-91W Simulator (100% Offline)</h2>
+    <div class="card">
+      <div class="sim-layout">
+        <div class="sim-stage">
+          <canvas id="sim-canvas" width="468" height="468" role="img" aria-label="Interactive Casio F-91W watch simulator. Tap the dial for cyan EL light or lower band for Row-3 shortcuts."></canvas>
+          <small id="sim-status" style="color:var(--muted)">Mode: CLOCK · Click dial for EL backlight</small>
+        </div>
+        <div>
+          <div class="sim-controls">
+            <button type="button" class="btn" id="sim-btn-a" onclick="simBtnA()">Left: Mode (A)</button>
+            <button type="button" class="btn" id="sim-btn-b" onpointerdown="simBtnBDown()" onpointerup="simBtnBUp()" onpointerleave="simBtnBCancel()" onclick="simBtnBClickFallback(event)">Right: Action (B)</button>
+            <button type="button" class="btn sec" id="sim-btn-b-hold" onclick="simBtnBHold()">Hold Right (H)</button>
+            <button type="button" class="btn teal" id="sim-btn-el" onclick="simToggleEl()">EL Backlight (L)</button>
+            <button type="button" class="btn sec" id="sim-btn-r3l" onclick="simRow3(false)">Row-3 Left (Lap/+1H/Rst)</button>
+            <button type="button" class="btn sec" id="sim-btn-r3r" onclick="simRow3(true)">Row-3 Right (Lap/+5M/Rst)</button>
+            <button type="button" class="btn sec" id="sim-btn-flick" onclick="simFlickLap()">Wrist Flick (Lap)</button>
+            <button type="button" class="btn sec" id="sim-btn-aod" onclick="simToggleAod()">AOD Dim (O)</button>
+            <button type="button" class="btn sec" id="sim-btn-seg" onclick="simSegTest()">CASIo LCD Test</button>
+            <button type="button" class="btn sec" id="sim-btn-sync" onclick="simSyncFromForm()">Sync from Configure</button>
+          </div>
+          <p class="sim-hint">
+            <strong>Keyboard (when this tab is open):</strong> <code>A</code> Mode · <code>B</code> Right tap · <code>H</code> Hold Right · <code>L</code> EL Light · <code>O</code> AOD · <code>S</code> Row-3 action.<br>
+            <strong>Tips:</strong> Switch to <em>CHRONO</em> and tap <em>Right</em> for 50 Hz centiseconds. On <em>SYSTEM</em>, hold <em>Right</em> to mute sound, clear logs, or preview the portal page.
+          </p>
+          <div id="wasm-sim-link" class="status-banner" style="display:none;margin-top:12px">
+            Want pixel-identical C++ LVGL 9.6 output? <a id="wasm-sim-anchor" href="#tab-sim" style="color:var(--blue);font-weight:700">Open WebAssembly LVGL Simulator</a> (single-file offline build).
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1079,8 +1162,44 @@
         document.querySelectorAll('.tab-panel').forEach(p => {
           p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab);
         });
+        if (btn.dataset.tab === 'sim') {
+          simStartLoop();
+        } else {
+          simStopLoop();
+        }
       });
     });
+
+    function switchToTab(name) {
+      const btn = document.querySelector('.tab-btn[data-tab="' + name + '"]');
+      if (btn) btn.click();
+    }
+
+    function togglePasswordVisibility(inputId, btn) {
+      const input = $(inputId);
+      if (!input || !btn) return;
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      btn.textContent = showing ? 'Show' : 'Hide';
+      btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+      btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    }
+
+    async function copyHeaderSnippet() {
+      const text = $('header-preview').textContent || '';
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        $('setup-msg').textContent = 'Copied watch_config.h snippet to clipboard.';
+      } catch (_) {
+        const range = document.createRange();
+        range.selectNodeContents($('header-preview'));
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        $('setup-msg').textContent = 'Selected snippet — press Ctrl+C to copy.';
+      }
+    }
 
     function setConnBadge(text, live) {
       const el = $('conn-badge');
@@ -1417,9 +1536,10 @@
       if (serialPort) return;
       stopAutoRefresh();
       setConnBadge('Not connected', false);
-      for (const id of ['t-bat', 't-steps', 't-wifi', 't-mem', 't-health']) {
+      for (const id of ['t-bat', 't-steps', 't-wifi', 't-mem', 't-clock', 't-alarm-fw', 't-health']) {
         $(id).textContent = '--';
       }
+      hidePortalQr();
       $('btn-erase-core').style.display = 'none';
       $('live-logs').textContent = message;
       renderScanOptions([]);
@@ -1449,12 +1569,28 @@
 
     function renderScanOptions(aps) {
       const list = $('scan-list');
+      const chips = $('scan-chips');
       list.textContent = '';
+      if (chips) chips.textContent = '';
       for (const a of (aps || [])) {
+        const ssid = a.ssid || '';
         const opt = document.createElement('option');
-        opt.value = a.ssid || '';
-        opt.textContent = (a.ssid || '') + ' (' + a.rssi + ' dBm)';
+        opt.value = ssid;
+        opt.textContent = ssid + ' (' + a.rssi + ' dBm)';
         list.appendChild(opt);
+        if (chips && ssid) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'scan-chip';
+          btn.textContent = ssid + ' (' + a.rssi + ' dBm)';
+          btn.onclick = () => {
+            $('cfg-ssid').value = ssid;
+            $('cfg-pass').focus();
+            setFormDirty(true);
+            $('setup-msg').textContent = 'Selected nearby network "' + ssid + '". Enter password or check Open Wi-Fi.';
+          };
+          chips.appendChild(btn);
+        }
       }
     }
 
@@ -1661,6 +1797,200 @@
       }
     }
 
+    // Pure offline QR Code (Byte mode, ECC-L, V1..V5) rendered via SVG DOM nodes.
+    const QRC_SPECS = [
+      null,
+      { size: 21, dataCw: 19, ecCw: 7, align: [] },
+      { size: 25, dataCw: 34, ecCw: 10, align: [18] },
+      { size: 29, dataCw: 55, ecCw: 15, align: [22] },
+      { size: 33, dataCw: 80, ecCw: 20, align: [26] },
+      { size: 37, dataCw: 108, ecCw: 26, align: [30] }
+    ];
+    const GF_EXP = new Uint8Array(512);
+    const GF_LOG = new Uint8Array(256);
+    (function initGf() {
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        GF_EXP[i] = x;
+        GF_LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+    })();
+    function rsMul(a, b) { return (a === 0 || b === 0) ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]]; }
+    function rsGenerator(degree) {
+      let poly = [1];
+      for (let i = 0; i < degree; i++) {
+        const next = new Array(poly.length + 1).fill(0);
+        for (let j = 0; j < poly.length; j++) {
+          next[j] ^= poly[j];
+          next[j + 1] ^= rsMul(poly[j], GF_EXP[i]);
+        }
+        poly = next;
+      }
+      return poly;
+    }
+    function rsEncode(data, ecCount) {
+      const gen = rsGenerator(ecCount);
+      const buf = new Uint8Array(data.length + ecCount);
+      buf.set(data, 0);
+      for (let i = 0; i < data.length; i++) {
+        const coef = buf[i];
+        if (coef !== 0) {
+          for (let j = 0; j < gen.length; j++) buf[i + j] ^= rsMul(gen[j], coef);
+        }
+      }
+      return buf.slice(data.length);
+    }
+    function escapeWifiQr(s) {
+      return String(s || '').replace(/([\\;,:"])/g, '\\$1');
+    }
+    function encodeQrMatrix(text) {
+      const bytes = new TextEncoder().encode(text);
+      let ver = 1;
+      while (ver < QRC_SPECS.length && bytes.length + 2 > QRC_SPECS[ver].dataCw) ver++;
+      if (ver >= QRC_SPECS.length) return null;
+      const spec = QRC_SPECS[ver];
+      const bits = [];
+      const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+      pushBits(0b0100, 4);
+      pushBits(bytes.length, 8);
+      for (const b of bytes) pushBits(b, 8);
+      const maxBits = spec.dataCw * 8;
+      for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
+      while (bits.length % 8 !== 0) bits.push(0);
+      const dataCw = new Uint8Array(spec.dataCw);
+      let idx = 0;
+      for (let i = 0; i < bits.length; i += 8) {
+        let v = 0;
+        for (let k = 0; k < 8; k++) v = (v << 1) | bits[i + k];
+        dataCw[idx++] = v;
+      }
+      const pads = [0xEC, 0x11];
+      let pi = 0;
+      while (idx < spec.dataCw) dataCw[idx++] = pads[(pi++) & 1];
+      const ecCw = rsEncode(dataCw, spec.ecCw);
+      const codewords = new Uint8Array(spec.dataCw + spec.ecCw);
+      codewords.set(dataCw, 0);
+      codewords.set(ecCw, spec.dataCw);
+
+      const n = spec.size;
+      const m = Array.from({ length: n }, () => new Int8Array(n)); // 0=empty, 1=white, 2=black
+      const setMod = (r, c, black) => { if (r >= 0 && r < n && c >= 0 && c < n) m[r][c] = black ? 2 : 1; };
+      const drawFinder = (r0, c0) => {
+        for (let r = -1; r <= 7; r++) {
+          for (let c = -1; c <= 7; c++) {
+            const rr = r0 + r, cc = c0 + c;
+            if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+            const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
+            const inCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+            const inSep = r === -1 || r === 7 || c === -1 || c === 7;
+            setMod(rr, cc, !inSep && (onBorder || inCore));
+          }
+        }
+      };
+      drawFinder(0, 0);
+      drawFinder(0, n - 7);
+      drawFinder(n - 7, 0);
+      for (const a of spec.align) {
+        for (let r = -2; r <= 2; r++) {
+          for (let c = -2; c <= 2; c++) {
+            setMod(a + r, a + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+          }
+        }
+      }
+      for (let i = 8; i < n - 8; i++) {
+        if (m[6][i] === 0) setMod(6, i, i % 2 === 0);
+        if (m[i][6] === 0) setMod(i, 6, i % 2 === 0);
+      }
+      setMod(4 * ver + 9, 8, true); // dark module
+      // Reserve format info cells.
+      for (let i = 0; i < 9; i++) {
+        if (m[8][i] === 0) m[8][i] = 1;
+        if (m[i][8] === 0) m[i][8] = 1;
+      }
+      for (let i = 0; i < 8; i++) {
+        if (m[8][n - 1 - i] === 0) m[8][n - 1 - i] = 1;
+        if (m[n - 1 - i][8] === 0) m[n - 1 - i][8] = 1;
+      }
+      // Place data bits (zigzag upward/downward right-to-left).
+      let bitIdx = 0;
+      const totalBits = codewords.length * 8;
+      let up = true;
+      for (let c = n - 1; c > 0; c -= 2) {
+        if (c === 6) c--;
+        for (let step = 0; step < n; step++) {
+          const r = up ? (n - 1 - step) : step;
+          for (let dx = 0; dx < 2; dx++) {
+            const cc = c - dx;
+            if (m[r][cc] !== 0) continue;
+            let bit = 0;
+            if (bitIdx < totalBits) {
+              bit = (codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
+              bitIdx++;
+            }
+            const mask = ((r + cc) % 2) === 0 ? 1 : 0; // mask 0
+            setMod(r, cc, (bit ^ mask) === 1);
+          }
+        }
+        up = !up;
+      }
+      // Format info for ECC-L (01) + mask 0 (000) -> 0x77C4.
+      const fmt = 0x77C4;
+      for (let i = 0; i < 15; i++) {
+        const black = ((fmt >> i) & 1) === 1;
+        if (i < 6) setMod(8, i, black);
+        else if (i < 8) setMod(8, i + 1, black);
+        else setMod(14 - i, 8, black);
+        if (i < 8) setMod(n - 1 - i, 8, black);
+        else setMod(8, n - 15 + i, black);
+      }
+      return m;
+    }
+    function hidePortalQr() {
+      const card = $('portal-qr-card');
+      const box = $('portal-qr-box');
+      if (card) card.style.display = 'none';
+      if (box) box.textContent = '';
+    }
+    function renderWifiQrSvg(ssid, pass, setupKey) {
+      const card = $('portal-qr-card');
+      const box = $('portal-qr-box');
+      const meta = $('portal-qr-meta');
+      if (!card || !box || !meta) return;
+      const payload = 'WIFI:T:WPA;S:' + escapeWifiQr(ssid) + ';P:' + escapeWifiQr(pass) + ';;';
+      const matrix = encodeQrMatrix(payload);
+      if (!matrix) { hidePortalQr(); return; }
+      const n = matrix.length;
+      const quiet = 4;
+      const total = n + quiet * 2;
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 ' + total + ' ' + total);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', 'Watch Wi-Fi Hotspot QR Code');
+      const bg = document.createElementNS(ns, 'rect');
+      bg.setAttribute('width', String(total));
+      bg.setAttribute('height', String(total));
+      bg.setAttribute('fill', '#ffffff');
+      svg.appendChild(bg);
+      let d = '';
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          if (matrix[r][c] === 2) d += 'M' + (c + quiet) + ' ' + (r + quiet) + 'h1v1h-1z';
+        }
+      }
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('fill', '#000000');
+      svg.appendChild(path);
+      box.textContent = '';
+      box.appendChild(svg);
+      meta.textContent = 'SSID: ' + ssid + (setupKey ? ' · Setup Key: ' + setupKey : '');
+      card.style.display = 'flex';
+    }
+
     function updateTelemetryUi(st) {
       if (!st) return;
       if (st.city) $('hero-city').textContent = st.city;
@@ -1670,12 +2000,48 @@
         ? ((st.wifi_ssid ? st.wifi_ssid + ' · ' : '') + (st.ip || 'ON') + ' (' + st.rssi + ' dBm)')
         : (st.ap ? ('AP ' + st.ap_ssid) : ('Offline' + (st.wifi_count ? ' (' + st.wifi_count + ' saved)' : '')));
       $('t-mem').textContent = (st.dram_kb || 0) + 'K / ' + (st.cpu_mhz || 240) + ' MHz';
+      if (st.time_valid) {
+        const pad2 = v => String(v ?? 0).padStart(2, '0');
+        const watchSecs = (st.hour || 0) * 3600 + (st.minute || 0) * 60 + (st.second || 0);
+        const now = new Date();
+        const hostSecs = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+        let drift = watchSecs - hostSecs;
+        if (drift > 43200) drift -= 86400;
+        if (drift < -43200) drift += 86400;
+        const driftLabel = (drift >= 0 ? '+' : '') + drift + 's';
+        $('t-clock').textContent = pad2(st.hour) + ':' + pad2(st.minute) + ':' + pad2(st.second) + ' (' + driftLabel + ')';
+      } else {
+        $('t-clock').textContent = 'Waiting for sync';
+      }
+      const fw = st.fw_version ? ('v' + st.fw_version) : 'fw ?';
+      let alarmText = 'Off';
+      if (st.alarm_en) {
+        const ah = st.alarm_h ?? 7;
+        const am = st.alarm_m ?? 30;
+        alarmText = String(ah).padStart(2, '0') + ':' + String(am).padStart(2, '0');
+        if (st.time_valid) {
+          const curMin = (st.hour || 0) * 60 + (st.minute || 0);
+          let rem = ah * 60 + am - curMin;
+          if (rem <= 0) rem += 1440;
+          alarmText += ' (' + Math.floor(rem / 60) + 'h ' + (rem % 60) + 'm)';
+        }
+      }
+      $('t-alarm-fw').textContent = alarmText + ' · ' + fw;
       $('t-health').textContent =
         'Reset: ' + (st.reset_reason || 'power-on') +
         ' · Crash Strikes: ' + (st.boot_strikes || 0) +
         (st.safe_mode ? ' · SAFE MODE ACTIVE' : '') +
         (st.coredump ? (' · CRASH DUMP: ' + st.coredump_msg) : ' · No flash crash dump');
       $('btn-erase-core').style.display = st.coredump ? 'inline-block' : 'none';
+      if (serialPort && st.ap && st.ap_ssid && st.ap_pass) {
+        renderWifiQrSvg(st.ap_ssid, st.ap_pass, st.setup_key || '');
+      } else {
+        hidePortalQr();
+      }
+      simState.battery = st.bat_valid ? st.bat_pct : simState.battery;
+      simState.steps = st.imu ? (st.steps || 0) : simState.steps;
+      if (st.weather_valid) simState.tempC = st.temp_c;
+      if (st.city) simState.city = st.city;
     }
 
     async function refreshTelemetry() {
@@ -1729,7 +2095,445 @@ ${extraLines ? '\n' + extraLines + '\n' : ''}
       const pre = $('header-preview');
       pre.textContent = snippet;
       pre.style.display = 'block';
+      const copyBtn = $('btn-copy-header');
+      if (copyBtn) copyBtn.style.display = 'inline-flex';
     }
+
+    // =========================================================================
+    // Tab 4: Interactive Offline Casio F-91W Watch Simulator (468x468 Canvas)
+    // =========================================================================
+    const SIM_MODES = ['CLOCK', 'ALARM', 'CHRONO', 'TIMER', 'SYSTEM'];
+    const SIM_PRESETS_S = [60, 180, 300, 1500];
+    const SIM_DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    const SEG_MAP = {
+      '0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc',
+      '5': 'afgcd', '6': 'afgcde', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg',
+      '-': 'g', 'C': 'afed', 'A': 'abcefg', 'S': 'afgcd', 'I': 'bc', 'o': 'cgde', ' ': ''
+    };
+    const simState = {
+      modeIdx: 0,
+      city: 'ZURICH',
+      battery: 92,
+      steps: 1240,
+      tempC: 4.2,
+      humidity: 76,
+      elOn: false,
+      elUntil: 0,
+      aod: false,
+      soundOn: true,
+      alarmEn: false,
+      alarmH: 7,
+      alarmM: 30,
+      forecastPage: 0,
+      chronoRunning: false,
+      chronoMs: 0,
+      laps: [],
+      lapView: 0,
+      timerPresetIdx: 3,
+      timerRunning: false,
+      timerFinished: false,
+      timerRemMs: 1500 * 1000,
+      sysSubpage: 0,
+      segTestUntil: 0,
+      logs: ['Boot power-on', 'WiFi sync ok', 'Wx OK 4C 76%']
+    };
+    let simRafId = null;
+    let simLastTs = 0;
+    let simBtnBHoldTimer = null;
+    let simBtnBHeld = false;
+
+    function simLog(line) {
+      simState.logs.push(line);
+      if (simState.logs.length > 5) simState.logs.shift();
+    }
+    function simUpdateStatus() {
+      const el = $('sim-status');
+      if (!el) return;
+      el.textContent = 'Mode: ' + SIM_MODES[simState.modeIdx] +
+        (simState.aod ? ' · AOD Dim' : '') +
+        (simState.elOn ? ' · EL Cyan ON' : '') +
+        ' · ' + simState.city;
+    }
+    function simSyncFromForm() {
+      simState.city = ($('cfg-city').value || 'ZURICH').toUpperCase().trim().slice(0, 11);
+      const [ah, am] = ($('cfg-alarm-time').value || '07:30').split(':');
+      simState.alarmH = Math.max(0, Math.min(23, parseInt(ah || '7', 10) || 0));
+      simState.alarmM = Math.max(0, Math.min(59, parseInt(am || '30', 10) || 0));
+      simState.alarmEn = $('cfg-alarm-en').checked;
+      simState.soundOn = $('cfg-speaker').checked;
+      const pIdx = parseInt($('cfg-preset').value || '3', 10);
+      if (!simState.timerRunning && pIdx >= 0 && pIdx < SIM_PRESETS_S.length) {
+        simState.timerPresetIdx = pIdx;
+        simState.timerRemMs = SIM_PRESETS_S[pIdx] * 1000;
+        simState.timerFinished = false;
+      }
+      simUpdateStatus();
+      simDraw();
+    }
+    function simBtnA() {
+      simState.aod = false;
+      simState.modeIdx = (simState.modeIdx + 1) % SIM_MODES.length;
+      simUpdateStatus();
+      simDraw();
+    }
+    function simBtnBShort() {
+      simState.aod = false;
+      const m = SIM_MODES[simState.modeIdx];
+      if (m === 'CLOCK') simState.forecastPage = (simState.forecastPage + 1) % 3;
+      else if (m === 'ALARM') { simState.alarmEn = !simState.alarmEn; simLog('Alarm ' + (simState.alarmEn ? 'ON' : 'OFF')); }
+      else if (m === 'CHRONO') simState.chronoRunning = !simState.chronoRunning;
+      else if (m === 'TIMER') {
+        if (simState.timerFinished || simState.timerRemMs <= 0) {
+          simState.timerFinished = false;
+          simState.timerRemMs = SIM_PRESETS_S[simState.timerPresetIdx] * 1000;
+        } else {
+          simState.timerRunning = !simState.timerRunning;
+        }
+      } else if (m === 'SYSTEM') simState.sysSubpage = (simState.sysSubpage + 1) % 3;
+      simUpdateStatus();
+      simDraw();
+    }
+    function simBtnBHold() {
+      simState.aod = false;
+      const m = SIM_MODES[simState.modeIdx];
+      if (m === 'CLOCK') simSegTest();
+      else if (m === 'ALARM') {
+        const tot = (simState.alarmH * 60 + simState.alarmM + 15) % 1440;
+        simState.alarmH = Math.floor(tot / 60);
+        simState.alarmM = tot % 60;
+      } else if (m === 'CHRONO') {
+        simState.chronoRunning = false; simState.chronoMs = 0; simState.laps = []; simState.lapView = 0; simLog('Chrono reset');
+      } else if (m === 'TIMER') {
+        simState.timerRunning = false; simState.timerFinished = false;
+        simState.timerPresetIdx = (simState.timerPresetIdx + 1) % SIM_PRESETS_S.length;
+        simState.timerRemMs = SIM_PRESETS_S[simState.timerPresetIdx] * 1000;
+      } else if (m === 'SYSTEM') {
+        if (simState.sysSubpage === 0) { simState.soundOn = !simState.soundOn; simLog(simState.soundOn ? 'Sound ON' : 'Sound MUTED'); }
+        else if (simState.sysSubpage === 1) { simState.logs = ['Logs cleared']; }
+        else { simLog('Portal preview'); }
+      }
+      simUpdateStatus();
+      simDraw();
+    }
+    function simBtnBDown() {
+      simBtnBHeld = false;
+      if (simBtnBHoldTimer) clearTimeout(simBtnBHoldTimer);
+      simBtnBHoldTimer = setTimeout(() => { simBtnBHeld = true; simBtnBHold(); }, 380);
+    }
+    function simBtnBUp() {
+      if (simBtnBHoldTimer) { clearTimeout(simBtnBHoldTimer); simBtnBHoldTimer = null; }
+      if (!simBtnBHeld) simBtnBShort();
+    }
+    function simBtnBCancel() {
+      if (simBtnBHoldTimer) { clearTimeout(simBtnBHoldTimer); simBtnBHoldTimer = null; }
+    }
+    function simBtnBClickFallback(ev) {
+      // Handle keyboard activation (Enter/Space) which does not fire pointer events.
+      if (ev && ev.detail === 0) simBtnBShort();
+    }
+    function simRow3(rightSide) {
+      simState.aod = false;
+      const m = SIM_MODES[simState.modeIdx];
+      if (m === 'CHRONO') {
+        if (simState.chronoRunning) simFlickLap();
+        else if (simState.laps.length) simState.lapView = (simState.lapView + 1) % simState.laps.length;
+      } else if (m === 'TIMER') {
+        simState.timerRunning = false; simState.timerFinished = false;
+        simState.timerRemMs = SIM_PRESETS_S[simState.timerPresetIdx] * 1000;
+      } else if (m === 'ALARM') {
+        const add = rightSide ? 5 : 60;
+        const tot = (simState.alarmH * 60 + simState.alarmM + add) % 1440;
+        simState.alarmH = Math.floor(tot / 60);
+        simState.alarmM = tot % 60;
+      } else {
+        simToggleEl();
+      }
+      simDraw();
+    }
+    function simFlickLap() {
+      if (SIM_MODES[simState.modeIdx] !== 'CHRONO' || !simState.chronoRunning) return;
+      if (simState.laps.length >= 5) simState.laps.shift();
+      simState.laps.push(simState.chronoMs);
+      simState.lapView = simState.laps.length - 1;
+      simLog('Lap ' + simState.laps.length + ': ' + (simState.chronoMs / 1000).toFixed(2) + 's');
+      simDraw();
+    }
+    function simToggleEl() {
+      simState.elOn = !simState.elOn;
+      simState.elUntil = performance.now() + 5000;
+      simUpdateStatus();
+      simDraw();
+    }
+    function simToggleAod() {
+      simState.aod = !simState.aod;
+      if (simState.aod) simState.elOn = false;
+      simUpdateStatus();
+      simDraw();
+    }
+    function simSegTest() {
+      simState.aod = false;
+      simState.modeIdx = 0;
+      simState.segTestUntil = performance.now() + 2500;
+      simLog('CASIo segment test');
+      simUpdateStatus();
+      simDraw();
+    }
+
+    function draw7Seg(ctx, ch, x, y, w, h, t, onColor, ghostColor) {
+      const mask = SEG_MAP[ch] || '';
+      const segs = {
+        a: [x + t, y, w - 2 * t, t],
+        b: [x + w - t, y + t, t, h / 2 - 1.5 * t],
+        c: [x + w - t, y + h / 2 + 0.5 * t, t, h / 2 - 1.5 * t],
+        d: [x + t, y + h - t, w - 2 * t, t],
+        e: [x, y + h / 2 + 0.5 * t, t, h / 2 - 1.5 * t],
+        f: [x, y + t, t, h / 2 - 1.5 * t],
+        g: [x + t, y + h / 2 - 0.5 * t, w - 2 * t, t]
+      };
+      for (const k of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) {
+        ctx.fillStyle = mask.includes(k) ? onColor : ghostColor;
+        const [sx, sy, sw, sh] = segs[k];
+        ctx.beginPath();
+        ctx.roundRect(sx, sy, sw, sh, Math.max(1, t / 3));
+        ctx.fill();
+      }
+    }
+
+    function simDraw() {
+      const canvas = $('sim-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const now = new Date();
+      const nowMs = performance.now();
+      const segActive = nowMs < simState.segTestUntil;
+      if (simState.elOn && nowMs > simState.elUntil) {
+        simState.elOn = false;
+        simUpdateStatus();
+      }
+
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 468, 468);
+
+      if (simState.aod) {
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const dim = '#6c7c8e';
+        const ghost = 'rgba(0,0,0,0)';
+        draw7Seg(ctx, hh[0], 112, 175, 50, 88, 9, dim, ghost);
+        draw7Seg(ctx, hh[1], 172, 175, 50, 88, 9, dim, ghost);
+        ctx.fillStyle = dim;
+        ctx.fillRect(231, 200, 7, 10);
+        ctx.fillRect(231, 228, 7, 10);
+        draw7Seg(ctx, mm[0], 247, 175, 50, 88, 9, dim, ghost);
+        draw7Seg(ctx, mm[1], 307, 175, 50, 88, 9, dim, ghost);
+        const bars = Math.max(0, Math.min(20, Math.floor(simState.battery / 5)));
+        for (let i = 0; i < 20; i++) {
+          ctx.fillStyle = i < bars ? '#4d7c8f' : '#1b2630';
+          ctx.fillRect(134 + i * 10, 290, 7, 10);
+        }
+        ctx.fillStyle = '#506070';
+        ctx.font = '700 13px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(SIM_DAYS[now.getDay()] + ' ' + now.getDate() + ' · ' + simState.city, 234, 150);
+        return;
+      }
+
+      // Outer blue & gold bezel ring
+      ctx.strokeStyle = simState.elOn ? '#52ebf6' : '#2a78f4';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(234, 234, 222, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#d4a63a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(234, 234, 212, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Header branding
+      ctx.fillStyle = '#f6f8fa';
+      ctx.font = '800 22px "Segoe UI", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('CASIO', 100, 82);
+      ctx.fillStyle = '#e8b642';
+      ctx.font = 'italic 800 20px "Segoe UI", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('F-91W', 368, 82);
+
+      // Battery, city, steps row
+      ctx.fillStyle = '#d8e0ea';
+      ctx.font = '700 13px Consolas, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('BAT ' + simState.battery + '%  ' + simState.humidity + '%RH', 88, 114);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#6d9df2';
+      ctx.fillText(simState.city + '  ' + (simState.steps >= 1000 ? (simState.steps / 1000).toFixed(1) + 'K' : simState.steps), 380, 114);
+
+      // Main LCD panel
+      const lcdBg = simState.elOn ? '#6cf3f9' : '#cdd3cb';
+      const ink = simState.elOn ? '#061a22' : '#181e24';
+      const ghost = simState.elOn ? 'rgba(6,26,34,0.10)' : 'rgba(24,30,36,0.09)';
+      ctx.fillStyle = lcdBg;
+      ctx.beginPath();
+      ctx.roundRect(70, 128, 328, 198, 16);
+      ctx.fill();
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const mode = SIM_MODES[simState.modeIdx];
+      ctx.fillStyle = ink;
+      ctx.font = '700 14px Consolas, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(mode + (simState.soundOn ? ' ♪' : '') + (simState.alarmEn ? ' ALM' : ''), 88, 152);
+      ctx.textAlign = 'right';
+      ctx.fillText(SIM_DAYS[now.getDay()] + ' ' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0'), 380, 152);
+
+      let bigL = '00', bigR = '00', smallR = '00', row3 = '';
+      if (segActive) {
+        bigL = 'CA'; bigR = 'SI'; smallR = 'oo'; row3 = 'SEGMENT TEST';
+      } else if (mode === 'CLOCK') {
+        bigL = String(now.getHours()).padStart(2, '0');
+        bigR = String(now.getMinutes()).padStart(2, '0');
+        smallR = String(now.getSeconds()).padStart(2, '0');
+        const hrs = ['+3H', '+6H', '+12H'][simState.forecastPage];
+        const fcTemp = (simState.tempC - simState.forecastPage * 1.1).toFixed(1);
+        row3 = 'FC ' + hrs + ' ' + fcTemp + 'C';
+      } else if (mode === 'ALARM') {
+        bigL = String(simState.alarmH).padStart(2, '0');
+        bigR = String(simState.alarmM).padStart(2, '0');
+        smallR = simState.alarmEn ? '00' : '--';
+        row3 = simState.alarmEn ? 'ARMED   +1H | +5M' : 'OFF     +1H | +5M';
+      } else if (mode === 'CHRONO') {
+        const mins = Math.floor(simState.chronoMs / 60000) % 100;
+        const secs = Math.floor(simState.chronoMs / 1000) % 60;
+        const cs = Math.floor(simState.chronoMs / 10) % 100;
+        bigL = String(mins).padStart(2, '0');
+        bigR = String(secs).padStart(2, '0');
+        smallR = String(cs).padStart(2, '0');
+        row3 = simState.laps.length
+          ? 'LAP ' + (simState.lapView + 1) + '/' + simState.laps.length + ' ' + (simState.laps[simState.lapView] / 1000).toFixed(2) + 's'
+          : (simState.chronoRunning ? 'TAP LOWER = LAP' : 'READY');
+      } else if (mode === 'TIMER') {
+        const rem = Math.max(0, Math.floor(simState.timerRemMs));
+        bigL = String(Math.floor(rem / 60000) % 100).padStart(2, '0');
+        bigR = String(Math.floor(rem / 1000) % 60).padStart(2, '0');
+        smallR = String(Math.floor(rem / 10) % 100).padStart(2, '0');
+        row3 = simState.timerFinished ? 'TMR END!' : ('TMR ' + (SIM_PRESETS_S[simState.timerPresetIdx] / 60) + 'M  TAP=RESET');
+      } else {
+        const pages = ['DIAG 1/3', 'LOGS 2/3', 'PORT 3/3'];
+        bigL = String(simState.battery).padStart(2, '0');
+        bigR = String(simState.sysSubpage + 1).padStart(2, '0');
+        smallR = '03';
+        row3 = pages[simState.sysSubpage] + ' ' + (simState.sysSubpage === 1 ? simState.logs[simState.logs.length - 1] : (simState.soundOn ? 'SND ON' : 'MUTED'));
+      }
+
+      draw7Seg(ctx, bigL[0], 86, 174, 46, 86, 9, ink, ghost);
+      draw7Seg(ctx, bigL[1], 140, 174, 46, 86, 9, ink, ghost);
+      ctx.fillStyle = (mode === 'CLOCK' && now.getMilliseconds() >= 500) ? ghost : ink;
+      ctx.fillRect(194, 198, 7, 10);
+      ctx.fillRect(194, 228, 7, 10);
+      draw7Seg(ctx, bigR[0], 209, 174, 46, 86, 9, ink, ghost);
+      draw7Seg(ctx, bigR[1], 263, 174, 46, 86, 9, ink, ghost);
+      draw7Seg(ctx, smallR[0], 322, 212, 26, 48, 5, ink, ghost);
+      draw7Seg(ctx, smallR[1], 354, 212, 26, 48, 5, ink, ghost);
+
+      // Row 3 footer strip
+      ctx.fillStyle = ink;
+      ctx.font = '700 15px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(row3, 234, 298);
+
+      // Bottom Weather Bay
+      ctx.fillStyle = '#4c8cf5';
+      ctx.font = '700 15px Consolas, monospace';
+      ctx.fillText(simState.tempC.toFixed(1) + '°C  ·  07:52 ↑  16:36 ↓', 234, 366);
+      ctx.fillStyle = '#8e99a8';
+      ctx.font = '600 12px "Segoe UI", sans-serif';
+      ctx.fillText('SIMULATOR · PRESS A=MODE  B=ACTION  L=LIGHT', 234, 398);
+    }
+
+    function simLoop(ts) {
+      if (!simLastTs) simLastTs = ts;
+      const dt = Math.min(100, ts - simLastTs);
+      simLastTs = ts;
+      if (simState.chronoRunning) simState.chronoMs += dt;
+      if (simState.timerRunning && !simState.timerFinished) {
+        simState.timerRemMs -= dt;
+        if (simState.timerRemMs <= 0) {
+          simState.timerRemMs = 0;
+          simState.timerRunning = false;
+          simState.timerFinished = true;
+          simLog('Timer finished!');
+        }
+      }
+      simDraw();
+      simRafId = requestAnimationFrame(simLoop);
+    }
+    function simStartLoop() {
+      if (simRafId !== null) return;
+      simSyncFromForm();
+      simLastTs = 0;
+      simRafId = requestAnimationFrame(simLoop);
+    }
+    function simStopLoop() {
+      if (simRafId !== null) { cancelAnimationFrame(simRafId); simRafId = null; }
+    }
+
+    (function wireSimAndShortcuts() {
+      const canvas = $('sim-canvas');
+      if (canvas) {
+        canvas.addEventListener('click', ev => {
+          const rect = canvas.getBoundingClientRect();
+          const y = (ev.clientY - rect.top) * (468 / rect.height);
+          const x = (ev.clientX - rect.left) * (468 / rect.width);
+          if (y >= 268 && y <= 330) simRow3(x >= 234);
+          else simToggleEl();
+        });
+      }
+      if (location.protocol === 'http:' || location.protocol === 'https:') {
+        const wasmCard = $('wasm-sim-link');
+        const wasmAnchor = $('wasm-sim-anchor');
+        if (wasmCard && wasmAnchor) {
+          const simUrl = new URL('simulator.html', location.href).href;
+          fetch(simUrl, { method: 'HEAD' }).then(r => {
+            if (r.ok) {
+              wasmAnchor.href = simUrl;
+              wasmCard.style.display = 'block';
+            }
+          }).catch(() => {});
+        }
+      }
+      document.addEventListener('keydown', ev => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+          if ($('tab-setup').classList.contains('active')) {
+            ev.preventDefault();
+            saveWatchConfig();
+          }
+          return;
+        }
+        if (ev.altKey && ['1', '2', '3', '4'].includes(ev.key)) {
+          ev.preventDefault();
+          switchToTab(['qrc', 'setup', 'live', 'sim'][parseInt(ev.key, 10) - 1]);
+          return;
+        }
+        if (ev.key === 'Escape' && editingWifiIdx >= 0) {
+          cancelWifiEdit();
+          return;
+        }
+        const tag = (ev.target && ev.target.tagName) || '';
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+        if ($('tab-sim').classList.contains('active')) {
+          const k = ev.key.toLowerCase();
+          if (k === 'a') simBtnA();
+          else if (k === 'b') simBtnBShort();
+          else if (k === 'h') simBtnBHold();
+          else if (k === 'l') simToggleEl();
+          else if (k === 'o') simToggleAod();
+          else if (k === 's') simRow3(false);
+        }
+      });
+    })();
   </script>
 </body>
 </html>

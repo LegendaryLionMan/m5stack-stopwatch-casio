@@ -12,6 +12,11 @@ on:
       - "docs/header-banner*.png"
       - "04. Documentation/DEVELOPMENT.md"
       - "04. Documentation/firmware-selector.html"
+      - "src/main_wasm.cpp"
+      - "src/ui/watch_face.cpp"
+      - "src/watch/watch_state.*"
+      - "tools/build_wasm_sim.py"
+      - "tools/wasm_simulator_template.html"
       - "project-status.json"
       - ".github/workflows/pages.yml"
   release:
@@ -62,8 +67,15 @@ jobs:
           if echo "$assets" | grep -qx 'release-metadata.json'; then
             gh release download "$latest_tag" --repo "$GH_REPO" --pattern "release-metadata.json" --dir .tmp/pages-firmware
           fi
+      - name: Build single-file offline C++ LVGL 9.6 WASM simulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends emscripten
+          python -m pip install --quiet platformio
+          pio pkg install -e native
+          python tools/build_wasm_sim.py --out .tmp/pages-sim/simulator.html
       - name: Stage Owner Hub & ESP Web Tools manifest
-        run: python tools/build_pages_hub.py --out .tmp/pages-site --firmware-dir .tmp/pages-firmware --require-checksums
+        run: python tools/build_pages_hub.py --out .tmp/pages-site --firmware-dir .tmp/pages-firmware --require-checksums --simulator .tmp/pages-sim/simulator.html
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

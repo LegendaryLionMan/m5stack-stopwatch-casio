@@ -214,6 +214,7 @@ def build_pages_hub(
     *,
     firmware_dir: Path | None = None,
     require_checksums: bool = False,
+    simulator_file: Path | None = None,
 ) -> dict[str, Any]:
     """Stage the static GitHub Pages bundle and optional ESP Web Tools manifests."""
     root = Path(root).resolve()
@@ -246,6 +247,10 @@ def build_pages_hub(
         has_companion = bool(companion_rel) and _copy_if_present(root / companion_rel, stage_dir / companion_rel)
         has_banner = _copy_if_present(root / banner_rel, stage_dir / banner_rel)
         has_selector = _copy_if_present(root / selector_rel, stage_dir / "firmware-selector.html")
+        has_simulator = (
+            simulator_file is not None
+            and _copy_if_present(Path(simulator_file).resolve(), stage_dir / "simulator.html")
+        )
         _copy_if_present(root / "04. Documentation" / "DEVELOPMENT.md", stage_dir / "04. Documentation" / "DEVELOPMENT.md")
 
         manifests: list[dict[str, str]] = []
@@ -339,6 +344,11 @@ def build_pages_hub(
             action_links.append(
                 '<a class="btn secondary" href="firmware-selector.html">'
                 "Choose Firmware Profile (Read-Only)</a>"
+            )
+        if has_simulator:
+            action_links.append(
+                '<a class="btn secondary" href="simulator.html">'
+                "C++ LVGL Simulator (Offline-Capable)</a>"
             )
 
         releases_url = _repo_releases_url(branding)
@@ -610,6 +620,7 @@ def build_pages_hub(
         "has_companion": has_companion,
         "has_banner": has_banner,
         "has_firmware_selector": has_selector,
+        "has_simulator": has_simulator,
         "manifests": [m["manifest"] for m in manifests],
         "has_web_flasher": bool(manifests),
     }
@@ -630,12 +641,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Fail when firmware binaries exist without a valid SHA256SUMS.txt.",
     )
+    parser.add_argument(
+        "--simulator",
+        type=Path,
+        default=None,
+        help="Optional single-file offline WASM simulator HTML to publish as simulator.html.",
+    )
     args = parser.parse_args(argv)
     summary = build_pages_hub(
         args.root.resolve(),
         args.out,
         firmware_dir=args.firmware_dir,
         require_checksums=args.require_checksums,
+        simulator_file=args.simulator,
     )
     print(json.dumps(summary, indent=2))
     return 0

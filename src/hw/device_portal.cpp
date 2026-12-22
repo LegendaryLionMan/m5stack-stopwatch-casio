@@ -18,6 +18,10 @@
 #define WATCH_AP_PREFIX "CASIO-SW"
 #endif
 
+#ifndef WATCH_FW_VERSION
+#define WATCH_FW_VERSION "dev"
+#endif
+
 namespace watch {
 namespace hw {
 namespace {
@@ -627,6 +631,7 @@ void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
   (*doc)["ap"] = s_ap_running;
   (*doc)["ap_ssid"] = s_ap_ssid;
   (*doc)["portal"] = s_http_running;
+  (*doc)["fw_version"] = WATCH_FW_VERSION;
   (*doc)["imu"] = st.imu_available;
   (*doc)["steps"] = st.step_count;
   (*doc)["aod"] = st.aod_active;
@@ -1050,6 +1055,11 @@ void process_serial_line(const char* line, size_t len,
     attach_id(resp);
     resp["cmd"] = "get_status";
     build_status_json(ctx, &resp);
+    // Expose SoftAP passphrase and setup key strictly over direct USB Serial.
+    if (s_ap_running && s_ap_pass[0] != '\0') {
+      resp["ap_pass"] = s_ap_pass;
+      resp["setup_key"] = s_setup_token;
+    }
     send_serial_json(resp);
     return;
   }

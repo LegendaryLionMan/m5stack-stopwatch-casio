@@ -343,3 +343,104 @@ test('the owner hub supports geolocation, passwordless backup/restore, dirty sta
     await browser.close();
   }
 });
+
+test('the owner hub includes password toggles, scan chips, drift/FW telemetry, QR helper, and interactive simulator', async () => {
+  const executablePath = process.env.STOPWATCH_CHROME || [
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe')
+  ].find(candidate => candidate && existsSync(candidate));
+  assert.ok(executablePath, 'Install Chrome or Edge, or set STOPWATCH_CHROME.');
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route(watchUrl + '/api/**', async route => {
+      const request = route.request();
+      const endpoint = new URL(request.url()).pathname;
+      const headers = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'x-setup-token,content-type',
+        'access-control-allow-methods': 'GET,POST,OPTIONS'
+      };
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      const now = new Date();
+      const data = {
+        '/api/status': {
+          ok: true, time_valid: true, hour: now.getHours(), minute: now.getMinutes(), second: now.getSeconds(),
+          bat_valid: true, bat_pct: 88, bat_mv: 4100, wifi: false, wifi_count: 1,
+          alarm_en: true, alarm_h: 7, alarm_m: 30, fw_version: '1.1.4'
+        },
+        '/api/config': { ok: true, city: 'PORTO', tz: 'WET0WEST,M3.5.0/1,M10.5.0', lat: 41.1579, lon: -8.6291, wifi_networks: [] },
+        '/api/scan': { ok: true, aps: [{ ssid: 'CafeNet', rssi: -52 }, { ssid: 'Home<Mesh>', rssi: -68 }] },
+        '/api/logs': { ok: true, logs: ['ready'] }
+      }[endpoint];
+      return route.fulfill({ headers, json: data });
+    });
+
+    await page.goto(ownerHub);
+    await page.getByRole('tab', { name: 'Configure Watch' }).click();
+
+    // Password eye toggle works on both inputs.
+    const passInput = page.locator('#cfg-pass');
+    const passEye = page.locator('#cfg-pass + .eye-btn');
+    assert.equal(await passInput.getAttribute('type'), 'password');
+    await passEye.click();
+    assert.equal(await passInput.getAttribute('type'), 'text');
+    await passEye.click();
+    assert.equal(await passInput.getAttribute('type'), 'password');
+
+    // Connect and check clickable scan chips fill SSID safely.
+    await page.locator('#http-token').fill('KEY123');
+    await page.locator('button[onclick="connectHttp()"]').click();
+    await page.waitForFunction(() => document.getElementById('scan-chips').children.length === 2);
+    await page.locator('#scan-chips button').nth(1).click();
+    assert.equal(await page.locator('#cfg-ssid').inputValue(), 'Home<Mesh>');
+
+    // Generate snippet reveals Copy Snippet button.
+    await page.getByRole('button', { name: 'Generate Offline Header Snippet', exact: true }).click();
+    assert.equal(await page.locator('#btn-copy-header').isVisible(), true);
+
+    // Tab 3 shows firmware version, alarm countdown, and clock/drift.
+    await page.getByRole('tab', { name: 'Live Status & Logs' }).click();
+    assert.match(await page.locator('#t-alarm-fw').textContent(), /v1\.1\.4/);
+    assert.match(await page.locator('#t-alarm-fw').textContent(), /07:30/);
+    assert.match(await page.locator('#t-clock').textContent(), /\d{2}:\d{2}:\d{2}/);
+    // QR card stays hidden over HTTP (USB-only).
+    assert.equal(await page.locator('#portal-qr-card').isVisible(), false);
+
+    // Pure-JS QR encoder produces valid SVG matrix when invoked directly.
+    const qrCheck = await page.evaluate(() => {
+      renderWifiQrSvg('CASIO-SW-1234', 'PASS5678', 'KEY9999');
+      const svg = document.querySelector('#portal-qr-box svg');
+      return { visible: getComputedStyle(document.getElementById('portal-qr-card')).display, hasPath: !!(svg && svg.querySelector('path')) };
+    });
+    assert.deepEqual(qrCheck, { visible: 'flex', hasPath: true });
+
+    // Tab 4 interactive simulator renders pixels and responds to controls.
+    await page.getByRole('tab', { name: 'Try Watch' }).click();
+    await page.waitForTimeout(100);
+    const nonBlack = await page.evaluate(() => {
+      const c = document.getElementById('sim-canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let count = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] || d[i + 1] || d[i + 2]) count++;
+      return count;
+    });
+    assert.ok(nonBlack > 10000, 'Expected simulator canvas to render watch face pixels');
+    await page.locator('#sim-btn-a').click();
+    assert.match(await page.locator('#sim-status').textContent(), /ALARM/);
+    await page.locator('#sim-btn-a').click();
+    assert.match(await page.locator('#sim-status').textContent(), /CHRONO/);
+    await page.locator('#sim-btn-el').click();
+    assert.match(await page.locator('#sim-status').textContent(), /EL Cyan ON/);
+    await page.locator('#sim-btn-aod').click();
+    assert.match(await page.locator('#sim-status').textContent(), /AOD Dim/);
+    await page.locator('#sim-btn-seg').click();
+    assert.match(await page.locator('#sim-status').textContent(), /CLOCK/);
+    assert.match(await page.locator('#sim-status').textContent(), /PORTO/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
