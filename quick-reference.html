@@ -261,6 +261,17 @@
     .wifi-item-sub { font-weight: 500; color: var(--muted); margin-left: 6px; }
     .wifi-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .wifi-item-actions .btn, .wifi-panel-head .btn { min-height: 44px; min-width: 44px; padding: 8px 12px; font-size: 12.5px; }
+    .inline-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: stretch; }
+    .inline-row select { flex: 1; min-width: 180px; }
+    .dirty-pill {
+      display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 700; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b;
+    }
+    :root[data-theme="dark"] .dirty-pill { background: #3b2a08; color: #fcd34d; border-color: #d97706; }
+    @media screen and (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .dirty-pill { background: #3b2a08; color: #fcd34d; border-color: #d97706; }
+    }
+    .btn.unsaved { outline: 2px solid #f59e0b; outline-offset: 2px; }
 
     @media (max-width: 820px) {
       .controls-grid, .modes-grid, .form-grid, .telem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -533,10 +544,13 @@
         </div>
         <div class="field">
           <label for="cfg-city-preset">World City Presets (fills label, coordinates &amp; timezone)</label>
-          <select id="cfg-city-preset" onchange="onCityPresetSelected()">
-            <option value="">-- Choose a city preset --</option>
-          </select>
-          <small>Pick a city center or fine-tune label, latitude, longitude, and POSIX TZ below.</small>
+          <div class="inline-row">
+            <select id="cfg-city-preset" onchange="onCityPresetSelected()">
+              <option value="">-- Choose a city preset --</option>
+            </select>
+            <button type="button" class="btn sec" id="btn-geo" onclick="useBrowserLocation()">Use My Location</button>
+          </div>
+          <small>Pick a city center or detect your current browser coordinates and timezone.</small>
         </div>
       </div>
 
@@ -624,9 +638,13 @@
         <label class="check-item"><input id="cfg-tilt" type="checkbox" checked> Wrist Raise Tilt-to-Wake</label>
       </div>
 
-      <div class="presets" style="margin-top:14px">
+      <div class="presets" style="margin-top:14px;align-items:center">
         <button class="btn sec" onclick="readWatchConfig()">Read from Watch</button>
-        <button class="btn" onclick="saveWatchConfig()">Save Directly to Watch</button>
+        <button class="btn" id="btn-save-watch" onclick="saveWatchConfig()">Save Directly to Watch</button>
+        <span id="dirty-badge" class="dirty-pill" style="display:none">Unsaved changes</span>
+        <button class="btn sec" id="btn-export-cfg" type="button" onclick="exportConfigBackup()">Export Backup (.json)</button>
+        <button class="btn sec" id="btn-import-cfg" type="button" onclick="triggerConfigImport()">Import Backup (.json)</button>
+        <input id="cfg-import-file" type="file" accept=".json,application/json" style="display:none" onchange="importConfigBackup(event)">
         <button class="btn danger" onclick="sendAction('reset_config')">Reset Watch to Defaults</button>
         <button class="btn teal" onclick="generateHeaderFile()">Generate Offline Header Snippet</button>
       </div>
@@ -641,6 +659,8 @@
     <div class="card">
       <div class="presets">
         <button class="btn" onclick="refreshTelemetry()">Refresh Telemetry &amp; Logs</button>
+        <button class="btn sec" id="btn-auto-refresh" type="button" onclick="toggleAutoRefresh()" aria-pressed="false">Auto-Refresh: OFF</button>
+        <button class="btn sec" id="btn-download-logs" type="button" onclick="downloadLogs()">Download Logs (.txt)</button>
         <button class="btn sec" onclick="sendAction('beep')">Test Beep</button>
         <button class="btn sec" onclick="sendAction('haptic')">Test Vibration</button>
         <button class="btn sec" onclick="sendAction('el')">Toggle EL Light</button>
@@ -677,6 +697,245 @@
     const pendingSerialRequests = new Map();
     let wifiNetworks = [];
     let editingWifiIdx = -1;
+    let formDirty = false;
+    let autoRefreshTimer = null;
+    let autoRefreshInFlight = false;
+
+    const IANA_TO_POSIX_TZ = {
+      'Europe/Zurich': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/London': 'GMT0BST,M3.5.0/1,M10.5.0',
+      'Europe/Lisbon': 'WET0WEST,M3.5.0/1,M10.5.0',
+      'Europe/Madrid': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Paris': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Berlin': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Amsterdam': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Rome': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Vienna': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Stockholm': 'CET-1CEST,M3.5.0,M10.5.0/3',
+      'Europe/Athens': 'EET-2EEST,M3.5.0/3,M10.5.0/4',
+      'Atlantic/Reykjavik': 'GMT0',
+      'America/New_York': 'EST5EDT,M3.2.0,M11.1.0',
+      'America/Toronto': 'EST5EDT,M3.2.0,M11.1.0',
+      'America/Chicago': 'CST6CDT,M3.2.0,M11.1.0',
+      'America/Denver': 'MST7MDT,M3.2.0,M11.1.0',
+      'America/Los_Angeles': 'PST8PDT,M3.2.0,M11.1.0',
+      'America/Mexico_City': 'CST6',
+      'America/Sao_Paulo': 'BRT3',
+      'America/Argentina/Buenos_Aires': 'ART3',
+      'Asia/Tokyo': 'JST-9',
+      'Asia/Seoul': 'KST-9',
+      'Asia/Singapore': 'SGT-8',
+      'Asia/Hong_Kong': 'HKT-8',
+      'Asia/Bangkok': 'ICT-7',
+      'Asia/Dubai': 'GST-4',
+      'Europe/Istanbul': 'TRT-3',
+      'Africa/Nairobi': 'EAT-3',
+      'Africa/Johannesburg': 'SAST-2',
+      'Australia/Sydney': 'AEST-10AEDT,M10.1.0,M4.1.0/3',
+      'Pacific/Auckland': 'NZST-12NZDT,M9.5.0,M4.1.0/3',
+      'UTC': 'UTC0',
+      'Etc/UTC': 'UTC0'
+    };
+
+    function setFormDirty(dirty) {
+      formDirty = !!dirty;
+      const badge = $('dirty-badge');
+      const saveBtn = $('btn-save-watch');
+      if (badge) badge.style.display = formDirty ? 'inline-flex' : 'none';
+      if (saveBtn) {
+        saveBtn.classList.toggle('unsaved', formDirty);
+        saveBtn.textContent = formDirty ? 'Save Directly to Watch *' : 'Save Directly to Watch';
+      }
+    }
+
+    function wireDirtyListeners() {
+      const ids = [
+        'cfg-city', 'cfg-tz', 'cfg-lat', 'cfg-lon', 'cfg-ssid', 'cfg-pass', 'cfg-wifi-open',
+        'cfg-aod', 'cfg-sleep', 'cfg-el', 'cfg-preset', 'cfg-alarm-time', 'cfg-alarm-en',
+        'cfg-haptic', 'cfg-speaker', 'cfg-chime', 'cfg-quiet', 'cfg-retro', 'cfg-tilt'
+      ];
+      for (const id of ids) {
+        const el = $(id);
+        if (!el) continue;
+        el.addEventListener('input', () => setFormDirty(true));
+        el.addEventListener('change', () => setFormDirty(true));
+      }
+    }
+
+    function useBrowserLocation() {
+      if (!navigator.geolocation) {
+        $('setup-msg').textContent = 'Browser geolocation is not available here. Pick a city preset instead.';
+        return;
+      }
+      $('setup-msg').textContent = 'Detecting your current coordinates and timezone...';
+      navigator.geolocation.getCurrentPosition(pos => {
+        const lat = Number(pos.coords.latitude.toFixed(4));
+        const lon = Number(pos.coords.longitude.toFixed(4));
+        $('cfg-lat').value = String(lat);
+        $('cfg-lon').value = String(lon);
+        const iana = (Intl.DateTimeFormat && Intl.DateTimeFormat().resolvedOptions().timeZone) || '';
+        const posix = IANA_TO_POSIX_TZ[iana];
+        if (posix) {
+          $('cfg-tz').value = posix;
+        }
+        if (!$('cfg-city').value.trim() && iana.includes('/')) {
+          const guess = iana.split('/').pop().replace(/_/g, ' ').toUpperCase().slice(0, 11);
+          $('cfg-city').value = guess;
+          $('hero-city').textContent = guess;
+        }
+        syncCityPresetDropdown($('cfg-city').value, $('cfg-tz').value);
+        setFormDirty(true);
+        $('setup-msg').textContent = posix
+          ? ('Detected ' + lat + ', ' + lon + ' and timezone ' + iana + '. Click Save Directly to Watch.')
+          : ('Detected ' + lat + ', ' + lon + (iana ? ' (zone ' + iana + ' not mapped — verify POSIX TZ).' : '. Verify POSIX TZ.'));
+      }, err => {
+        $('setup-msg').textContent = 'Location unavailable: ' + ((err && err.message) || 'permission denied');
+      }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 });
+    }
+
+    function downloadTextFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function buildSanitizedBackup() {
+      const cfg = collectConfigForm();
+      cfg.wifi_networks = (cfg.wifi_networks || []).map(n => ({
+        ssid: n.ssid,
+        clear_pass: !!n.clear_pass
+      }));
+      return cfg;
+    }
+
+    function exportConfigBackup() {
+      const backup = buildSanitizedBackup();
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        'casio-watch-config-' + stamp + '.json',
+        JSON.stringify(backup, null, 2) + '\n',
+        'application/json'
+      );
+      $('setup-msg').textContent = 'Exported backup JSON (Wi-Fi passwords excluded for safety).';
+    }
+
+    function triggerConfigImport() {
+      const input = $('cfg-import-file');
+      if (input) input.click();
+    }
+
+    async function importConfigBackup(event) {
+      const input = event && event.target;
+      const file = input && input.files && input.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Backup must be a JSON object.');
+        }
+        const prevBySsid = new Map(wifiNetworks.map(n => [n.ssid, !!n.hasPass]));
+        if (parsed.city) {
+          const c = String(parsed.city).toUpperCase().trim().slice(0, 11);
+          $('cfg-city').value = c;
+          $('hero-city').textContent = c;
+        }
+        if (typeof parsed.tz === 'string' && parsed.tz.trim()) $('cfg-tz').value = parsed.tz.trim();
+        if (typeof parsed.lat === 'number' && Number.isFinite(parsed.lat)) $('cfg-lat').value = String(parsed.lat);
+        if (typeof parsed.lon === 'number' && Number.isFinite(parsed.lon)) $('cfg-lon').value = String(parsed.lon);
+        if (Array.isArray(parsed.wifi_networks)) {
+          wifiNetworks = parsed.wifi_networks.slice(0, 5)
+            .filter(n => n && typeof n.ssid === 'string' && n.ssid.trim())
+            .map(n => {
+              const ssid = n.ssid.trim();
+              const clearPass = !!n.clear_pass;
+              return {
+                ssid,
+                hasPass: !clearPass && !!prevBySsid.get(ssid),
+                pass: '',
+                clearPass
+              };
+            });
+          resetWifiEditorState();
+          renderWifiList();
+        }
+        if (Number.isFinite(parsed.aod_s)) $('cfg-aod').value = String(parsed.aod_s);
+        if (Number.isFinite(parsed.sleep_s)) $('cfg-sleep').value = String(parsed.sleep_s);
+        if (Number.isFinite(parsed.el_s)) $('cfg-el').value = String(parsed.el_s);
+        if (Number.isFinite(parsed.timer_preset)) $('cfg-preset').value = String(parsed.timer_preset);
+        if (Number.isFinite(parsed.alarm_h) || Number.isFinite(parsed.alarm_m)) {
+          const ah = String(parsed.alarm_h ?? 7).padStart(2, '0');
+          const am = String(parsed.alarm_m ?? 30).padStart(2, '0');
+          $('cfg-alarm-time').value = `${ah}:${am}`;
+        }
+        if (typeof parsed.alarm_en === 'boolean') $('cfg-alarm-en').checked = parsed.alarm_en;
+        if (typeof parsed.haptic === 'boolean') $('cfg-haptic').checked = parsed.haptic;
+        if (typeof parsed.speaker === 'boolean') $('cfg-speaker').checked = parsed.speaker;
+        if (typeof parsed.chime === 'boolean') $('cfg-chime').checked = parsed.chime;
+        if (typeof parsed.quiet_h === 'boolean') $('cfg-quiet').checked = parsed.quiet_h;
+        if (typeof parsed.retro === 'boolean') $('cfg-retro').checked = parsed.retro;
+        if (typeof parsed.tilt_wake === 'boolean') $('cfg-tilt').checked = parsed.tilt_wake;
+        syncCityPresetDropdown($('cfg-city').value, $('cfg-tz').value);
+        setFormDirty(true);
+        $('setup-msg').textContent = 'Imported backup JSON (saved passwords kept for matching SSIDs). Click Save Directly to Watch.';
+      } catch (e) {
+        $('setup-msg').textContent = 'Import failed: ' + e.message;
+      } finally {
+        input.value = '';
+      }
+    }
+
+    function stopAutoRefresh() {
+      if (autoRefreshTimer !== null) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      const btn = $('btn-auto-refresh');
+      if (btn) {
+        btn.textContent = 'Auto-Refresh: OFF';
+        btn.setAttribute('aria-pressed', 'false');
+      }
+    }
+
+    function toggleAutoRefresh() {
+      if (autoRefreshTimer !== null) {
+        stopAutoRefresh();
+        return;
+      }
+      if (!serialPort && !httpBase) {
+        $('t-health').textContent = 'Connect via USB or HTTP Portal first to enable Auto-Refresh.';
+        return;
+      }
+      const btn = $('btn-auto-refresh');
+      if (btn) {
+        btn.textContent = 'Auto-Refresh: ON (2s)';
+        btn.setAttribute('aria-pressed', 'true');
+      }
+      autoRefreshTimer = setInterval(async () => {
+        if (!serialPort && !httpBase) {
+          stopAutoRefresh();
+          return;
+        }
+        if (autoRefreshInFlight) return;
+        autoRefreshInFlight = true;
+        try {
+          await refreshTelemetry();
+        } finally {
+          autoRefreshInFlight = false;
+        }
+      }, 2000);
+    }
+
+    function downloadLogs() {
+      const text = ($('live-logs').textContent || '') + '\n';
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadTextFile('casio-watch-logs-' + stamp + '.txt', text, 'text/plain;charset=utf-8');
+    }
 
     const CITY_PRESETS = [
       { group: 'Europe', label: 'Zurich (CH)', city: 'ZURICH', lat: 47.3769, lon: 8.5417, tz: 'CET-1CEST,M3.5.0,M10.5.0/3' },
@@ -745,6 +1004,7 @@
       const p = CITY_PRESETS[parseInt(raw, 10)];
       if (!p) return;
       applyPreset(p.city, p.lat, p.lon, p.tz);
+      setFormDirty(true);
       $('setup-msg').textContent = 'Applied preset: ' + p.label + ' (' + p.lat + ', ' + p.lon + '). Click Save Directly to Watch.';
     }
 
@@ -784,6 +1044,7 @@
 
     populateCityPresets();
     initTheme();
+    wireDirtyListeners();
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -905,6 +1166,7 @@
             const tmp = wifiNetworks[idx - 1];
             wifiNetworks[idx - 1] = wifiNetworks[idx];
             wifiNetworks[idx] = tmp;
+            setFormDirty(true);
             renderWifiList();
           };
           acts.appendChild(up);
@@ -917,6 +1179,7 @@
         rm.onclick = () => {
           resetWifiEditorState();
           wifiNetworks.splice(idx, 1);
+          setFormDirty(true);
           renderWifiList();
         };
         acts.appendChild(rm);
@@ -991,6 +1254,7 @@
       $('cfg-wifi-open').checked = false;
       toggleOpenWifi();
       renderWifiList();
+      setFormDirty(true);
       $('setup-msg').textContent = 'Updated saved Wi-Fi list (' + wifiNetworks.length + '/5). Click Save Directly to Watch.';
     }
 
@@ -1018,6 +1282,7 @@
       try { if (w) w.releaseLock(); } catch (_) {}
       try { if (p) await p.close(); } catch (_) {}
       setConnBadge(httpBase ? ('HTTP ' + httpBase.replace(/^https?:\/\//, '')) : 'Not connected', !!httpBase);
+      if (!httpBase) stopAutoRefresh();
       $('btn-usb').textContent = 'USB Link (Chrome/Edge)';
     }
 
@@ -1126,6 +1391,7 @@
       if (clearKey) $('http-token').value = '';
       $('setup-msg').textContent = message;
       if (serialPort) return;
+      stopAutoRefresh();
       setConnBadge('Not connected', false);
       for (const id of ['t-bat', 't-steps', 't-wifi', 't-mem', 't-health']) {
         $(id).textContent = '--';
@@ -1237,6 +1503,7 @@
       $('cfg-quiet').checked = cf.quiet_h !== false;
       $('cfg-retro').checked = cf.retro !== false;
       $('cfg-tilt').checked = !!cf.tilt_wake;
+      setFormDirty(false);
     }
 
     function collectConfigForm(options) {
@@ -1338,6 +1605,7 @@
           $('cfg-wifi-open').checked = false;
           toggleOpenWifi();
           renderWifiList();
+          setFormDirty(false);
           await refreshTelemetry();
         }
       } catch (e) {

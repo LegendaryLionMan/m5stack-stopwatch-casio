@@ -182,7 +182,7 @@ test('the owner hub manages multiple saved Wi-Fi networks safely', async () => {
     await page.locator('#cfg-ssid').fill('SecondHouse');
     await page.locator('#cfg-pass').fill('NewHouseKey!');
     await page.getByRole('button', { name: 'Add / Update Network', exact: true }).click();
-    await page.getByRole('button', { name: 'Save Directly to Watch', exact: true }).click();
+    await page.locator('#btn-save-watch').click();
     await page.waitForFunction(() => document.getElementById('setup-msg').textContent.includes('Saved persistently'));
 
     assert.deepEqual(savedBody.wifi_networks, [
@@ -207,7 +207,7 @@ test('the owner hub manages multiple saved Wi-Fi networks safely', async () => {
     assert.equal(await page.locator('#cfg-lat').inputValue(), '38.7223');
     assert.equal(await page.locator('#cfg-lon').inputValue(), '-9.1393');
 
-    await page.getByRole('button', { name: 'Save Directly to Watch', exact: true }).click();
+    await page.locator('#btn-save-watch').click();
     await page.waitForFunction(() => document.getElementById('setup-msg').textContent.includes('Saved persistently'));
     assert.deepEqual(savedBody.wifi_networks, [
       { ssid: 'Home<1>', clear_pass: false },
@@ -226,6 +226,118 @@ test('the owner hub manages multiple saved Wi-Fi networks safely', async () => {
     assert.equal(afterSecond, afterFirst === 'dark' ? 'light' : 'dark');
     assert.equal(await themeBtn.getAttribute('aria-pressed'), afterSecond === 'dark' ? 'true' : 'false');
 
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the owner hub supports geolocation, passwordless backup/restore, dirty state, auto-refresh, and log download', async () => {
+  const executablePath = process.env.STOPWATCH_CHROME || [
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe')
+  ].find(candidate => candidate && existsSync(candidate));
+  assert.ok(executablePath, 'Install Chrome or Edge, or set STOPWATCH_CHROME.');
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const page = await browser.newPage({ acceptDownloads: true });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'geolocation', {
+        configurable: true,
+        value: {
+          getCurrentPosition: success => success({ coords: { latitude: 38.722345, longitude: -9.139312 } })
+        }
+      });
+    });
+    await page.route(watchUrl + '/api/**', async route => {
+      const request = route.request();
+      const endpoint = new URL(request.url()).pathname;
+      const headers = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'x-setup-token,content-type',
+        'access-control-allow-methods': 'GET,POST,OPTIONS'
+      };
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      if (endpoint === '/api/config' && request.method() === 'POST') {
+        return route.fulfill({ headers, json: { ok: true } });
+      }
+      const data = {
+        '/api/status': { ok: true, bat_valid: true, bat_pct: 77, bat_mv: 4000, wifi: false, wifi_count: 1 },
+        '/api/config': {
+          ok: true,
+          city: 'ZURICH',
+          tz: 'CET-1CEST,M3.5.0,M10.5.0/3',
+          lat: 47.3769,
+          lon: 8.5417,
+          ssid: 'HomeNet',
+          wifi_set: true,
+          wifi_networks: [{ ssid: 'HomeNet', has_pass: true }]
+        },
+        '/api/scan': { ok: true, aps: [] },
+        '/api/logs': { ok: true, logs: ['boot ok', 'wifi ready'] }
+      }[endpoint];
+      return route.fulfill({ headers, json: data });
+    });
+
+    await page.goto(ownerHub);
+    await page.getByRole('tab', { name: 'Configure Watch' }).click();
+    await page.locator('#http-token').fill('TEST-KEY');
+    await page.locator('button[onclick="connectHttp()"]').click();
+    await page.waitForFunction(() => document.getElementById('wifi-list').textContent.includes('HomeNet'));
+
+    // Clean immediately after reading from watch.
+    assert.equal(await page.locator('#dirty-badge').isVisible(), false);
+
+    // Geolocation fills lat/lon and marks dirty.
+    await page.locator('#btn-geo').click();
+    assert.equal(await page.locator('#cfg-lat').inputValue(), '38.7223');
+    assert.equal(await page.locator('#cfg-lon').inputValue(), '-9.1393');
+    assert.equal(await page.locator('#dirty-badge').isVisible(), true);
+    assert.match(await page.locator('#btn-save-watch').textContent(), /\*$/);
+
+    // Backup strictly strips typed Wi-Fi passwords.
+    await page.locator('#cfg-ssid').fill('SecretNet');
+    await page.locator('#cfg-pass').fill('NeverExportMe!');
+    const backup = await page.evaluate(() => buildSanitizedBackup());
+    assert.equal(JSON.stringify(backup).includes('NeverExportMe!'), false);
+    assert.equal(backup.wifi_networks.every(n => !('pass' in n) && !('password' in n)), true);
+
+    // Import updates settings, marks dirty, and retains saved password flag for matching SSID.
+    await page.locator('#cfg-import-file').setInputFiles({
+      name: 'backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        city: 'GENEVA',
+        lat: 46.2044,
+        lon: 6.1432,
+        tz: 'CET-1CEST,M3.5.0,M10.5.0/3',
+        wifi_networks: [{ ssid: 'HomeNet', clear_pass: false }]
+      }))
+    });
+    await page.waitForFunction(() => document.getElementById('cfg-city').value === 'GENEVA');
+    assert.match(await page.locator('#wifi-list').textContent(), /Password saved/);
+    assert.equal(await page.locator('#dirty-badge').isVisible(), true);
+
+    // Save clears dirty badge.
+    await page.locator('#btn-save-watch').click();
+    await page.waitForFunction(() => document.getElementById('setup-msg').textContent.includes('Saved persistently'));
+    assert.equal(await page.locator('#dirty-badge').isVisible(), false);
+
+    // Tab 3 Auto-Refresh toggle + Download Logs.
+    await page.getByRole('tab', { name: 'Live Status & Logs' }).click();
+    const autoBtn = page.locator('#btn-auto-refresh');
+    await autoBtn.click();
+    assert.equal(await autoBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(await autoBtn.textContent(), 'Auto-Refresh: ON (2s)');
+    await autoBtn.click();
+    assert.equal(await autoBtn.getAttribute('aria-pressed'), 'false');
+    const [dl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#btn-download-logs').click()
+    ]);
+    assert.match(dl.suggestedFilename(), /^casio-watch-logs-.*\.txt$/);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
