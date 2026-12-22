@@ -17,6 +17,15 @@
 // Personal network & location fallbacks (NVS overrides these once configured in Web/USB Hub).
 #define WATCH_WIFI_SSID ""
 #define WATCH_WIFI_PASSWORD ""
+// Optional additional saved Wi-Fi networks (up to 5 total, strongest-RSSI auto-roam):
+// #define WATCH_WIFI_SSID_2 ""
+// #define WATCH_WIFI_PASSWORD_2 ""
+// #define WATCH_WIFI_SSID_3 ""
+// #define WATCH_WIFI_PASSWORD_3 ""
+// #define WATCH_WIFI_SSID_4 ""
+// #define WATCH_WIFI_PASSWORD_4 ""
+// #define WATCH_WIFI_SSID_5 ""
+// #define WATCH_WIFI_PASSWORD_5 ""
 
 // Set valid coordinates to enable Open-Meteo weather & sun times (999.0 = unconfigured placeholder).
 #define WATCH_LATITUDE 999.0

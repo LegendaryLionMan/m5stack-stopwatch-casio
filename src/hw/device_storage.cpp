@@ -40,6 +40,65 @@ void populate_compile_defaults(WatchConfig* out) {
   snprintf(out->wifi_ssid, sizeof(out->wifi_ssid), "%s", WATCH_WIFI_SSID);
   snprintf(out->wifi_password, sizeof(out->wifi_password), "%s",
            WATCH_WIFI_PASSWORD);
+  uint8_t count = 0U;
+  if (WATCH_WIFI_SSID[0] != '\0') {
+    snprintf(out->wifi_networks[count].ssid, sizeof(out->wifi_networks[count].ssid),
+             "%s", WATCH_WIFI_SSID);
+    snprintf(out->wifi_networks[count].password,
+             sizeof(out->wifi_networks[count].password), "%s",
+             WATCH_WIFI_PASSWORD);
+    ++count;
+  }
+#ifdef WATCH_WIFI_SSID_2
+  if (count < kMaxWifiNetworks && WATCH_WIFI_SSID_2[0] != '\0') {
+    snprintf(out->wifi_networks[count].ssid, sizeof(out->wifi_networks[count].ssid),
+             "%s", WATCH_WIFI_SSID_2);
+#ifdef WATCH_WIFI_PASSWORD_2
+    snprintf(out->wifi_networks[count].password,
+             sizeof(out->wifi_networks[count].password), "%s",
+             WATCH_WIFI_PASSWORD_2);
+#endif
+    ++count;
+  }
+#endif
+#ifdef WATCH_WIFI_SSID_3
+  if (count < kMaxWifiNetworks && WATCH_WIFI_SSID_3[0] != '\0') {
+    snprintf(out->wifi_networks[count].ssid, sizeof(out->wifi_networks[count].ssid),
+             "%s", WATCH_WIFI_SSID_3);
+#ifdef WATCH_WIFI_PASSWORD_3
+    snprintf(out->wifi_networks[count].password,
+             sizeof(out->wifi_networks[count].password), "%s",
+             WATCH_WIFI_PASSWORD_3);
+#endif
+    ++count;
+  }
+#endif
+#ifdef WATCH_WIFI_SSID_4
+  if (count < kMaxWifiNetworks && WATCH_WIFI_SSID_4[0] != '\0') {
+    snprintf(out->wifi_networks[count].ssid, sizeof(out->wifi_networks[count].ssid),
+             "%s", WATCH_WIFI_SSID_4);
+#ifdef WATCH_WIFI_PASSWORD_4
+    snprintf(out->wifi_networks[count].password,
+             sizeof(out->wifi_networks[count].password), "%s",
+             WATCH_WIFI_PASSWORD_4);
+#endif
+    ++count;
+  }
+#endif
+#ifdef WATCH_WIFI_SSID_5
+  if (count < kMaxWifiNetworks && WATCH_WIFI_SSID_5[0] != '\0') {
+    snprintf(out->wifi_networks[count].ssid, sizeof(out->wifi_networks[count].ssid),
+             "%s", WATCH_WIFI_SSID_5);
+#ifdef WATCH_WIFI_PASSWORD_5
+    snprintf(out->wifi_networks[count].password,
+             sizeof(out->wifi_networks[count].password), "%s",
+             WATCH_WIFI_PASSWORD_5);
+#endif
+    ++count;
+  }
+#endif
+  out->wifi_network_count = count;
+  normalize_wifi_networks(out);
 }
 
 void copy_trimmed(char* dst, size_t cap, const String& src) {
@@ -145,19 +204,52 @@ bool load_watch_config(WatchConfig* out) {
   if (prefs.isKey("lat")) out->latitude = prefs.getDouble("lat", out->latitude);
   if (prefs.isKey("lon")) out->longitude = prefs.getDouble("lon", out->longitude);
   if (prefs.isKey("tz")) copy_trimmed(out->timezone, sizeof(out->timezone), prefs.getString("tz"));
-  char default_ssid[sizeof(out->wifi_ssid)] = {};
-  snprintf(default_ssid, sizeof(default_ssid), "%s", out->wifi_ssid);
-  if (prefs.isKey("ssid")) {
-    copy_trimmed(out->wifi_ssid, sizeof(out->wifi_ssid), prefs.getString("ssid"));
-    if (strcmp(default_ssid, out->wifi_ssid) != 0) {
-      out->wifi_password[0] = '\0';
-    }
-  }
-  if (out->wifi_ssid[0] == '\0') {
+  if (prefs.isKey("wifi_n")) {
+    uint8_t n = prefs.getUChar("wifi_n", 0U);
+    if (n > kMaxWifiNetworks) n = static_cast<uint8_t>(kMaxWifiNetworks);
+    memset(out->wifi_networks, 0, sizeof(out->wifi_networks));
+    out->wifi_ssid[0] = '\0';
     out->wifi_password[0] = '\0';
-  } else if (prefs.isKey("pass")) {
-    copy_trimmed(out->wifi_password, sizeof(out->wifi_password),
-                 prefs.getString("pass"));
+    out->wifi_network_count = 0U;
+    for (uint8_t i = 0U; i < n; ++i) {
+      char sk[8], pk[8];
+      snprintf(sk, sizeof(sk), "w_s%u", static_cast<unsigned>(i));
+      snprintf(pk, sizeof(pk), "w_p%u", static_cast<unsigned>(i));
+      if (!prefs.isKey(sk)) continue;
+      copy_trimmed(out->wifi_networks[out->wifi_network_count].ssid,
+                   sizeof(out->wifi_networks[0].ssid), prefs.getString(sk));
+      if (out->wifi_networks[out->wifi_network_count].ssid[0] == '\0') {
+        out->wifi_networks[out->wifi_network_count].password[0] = '\0';
+        continue;
+      }
+      if (prefs.isKey(pk)) {
+        copy_trimmed(out->wifi_networks[out->wifi_network_count].password,
+                     sizeof(out->wifi_networks[0].password),
+                     prefs.getString(pk));
+      } else {
+        out->wifi_networks[out->wifi_network_count].password[0] = '\0';
+      }
+      ++out->wifi_network_count;
+    }
+    normalize_wifi_networks(out);
+  } else {
+    char default_ssid[sizeof(out->wifi_ssid)] = {};
+    snprintf(default_ssid, sizeof(default_ssid), "%s", out->wifi_ssid);
+    if (prefs.isKey("ssid")) {
+      copy_trimmed(out->wifi_ssid, sizeof(out->wifi_ssid), prefs.getString("ssid"));
+      if (strcmp(default_ssid, out->wifi_ssid) != 0) {
+        out->wifi_password[0] = '\0';
+      }
+    }
+    if (out->wifi_ssid[0] == '\0') {
+      out->wifi_password[0] = '\0';
+    } else if (prefs.isKey("pass")) {
+      copy_trimmed(out->wifi_password, sizeof(out->wifi_password),
+                   prefs.getString("pass"));
+    }
+    out->wifi_network_count = 0U;
+    memset(out->wifi_networks, 0, sizeof(out->wifi_networks));
+    normalize_wifi_networks(out);
   }
   out->haptic_enabled = prefs.getBool("haptic", out->haptic_enabled);
   out->speaker_enabled = prefs.getBool("spk", out->speaker_enabled);
@@ -186,34 +278,51 @@ bool save_watch_config(const WatchConfig& cfg) {
   Preferences prefs;
   if (!prefs.begin(kCfgNs, false)) return false;
 
+  WatchConfig clean = cfg;
+  normalize_wifi_networks(&clean);
   const uint8_t preset =
-      cfg.timer_preset_idx < kTimerPresetCount ? cfg.timer_preset_idx : 3U;
-  const uint8_t el_s = clamp_el_backlight_s(cfg.el_backlight_s);
-  const uint8_t alarm_h = cfg.alarm_hour < 24U ? cfg.alarm_hour : 7U;
-  const uint8_t alarm_m = cfg.alarm_minute < 60U ? cfg.alarm_minute : 30U;
+      clean.timer_preset_idx < kTimerPresetCount ? clean.timer_preset_idx : 3U;
+  const uint8_t el_s = clamp_el_backlight_s(clean.el_backlight_s);
+  const uint8_t alarm_h = clean.alarm_hour < 24U ? clean.alarm_hour : 7U;
+  const uint8_t alarm_m = clean.alarm_minute < 60U ? clean.alarm_minute : 30U;
   const char* pass_to_store =
-      (cfg.wifi_ssid[0] != '\0') ? cfg.wifi_password : "";
+      (clean.wifi_ssid[0] != '\0') ? clean.wifi_password : "";
+
+  bool nets_ok = (prefs.putUChar("wifi_n", clean.wifi_network_count) == 1U);
+  for (uint8_t i = 0U; nets_ok && i < kMaxWifiNetworks; ++i) {
+    char sk[8], pk[8];
+    snprintf(sk, sizeof(sk), "w_s%u", static_cast<unsigned>(i));
+    snprintf(pk, sizeof(pk), "w_p%u", static_cast<unsigned>(i));
+    if (i < clean.wifi_network_count) {
+      nets_ok = write_nvs_str(prefs, sk, clean.wifi_networks[i].ssid) &&
+                write_nvs_str(prefs, pk, clean.wifi_networks[i].password);
+    } else {
+      if (prefs.isKey(sk)) prefs.remove(sk);
+      if (prefs.isKey(pk)) prefs.remove(pk);
+    }
+  }
 
   const bool ok =
-      write_nvs_str(prefs, "city", cfg.city) &&
-      prefs.putDouble("lat", cfg.latitude) == sizeof(double) &&
-      prefs.putDouble("lon", cfg.longitude) == sizeof(double) &&
-      write_nvs_str(prefs, "tz", cfg.timezone) &&
-      write_nvs_str(prefs, "ssid", cfg.wifi_ssid) &&
+      nets_ok &&
+      write_nvs_str(prefs, "city", clean.city) &&
+      prefs.putDouble("lat", clean.latitude) == sizeof(double) &&
+      prefs.putDouble("lon", clean.longitude) == sizeof(double) &&
+      write_nvs_str(prefs, "tz", clean.timezone) &&
+      write_nvs_str(prefs, "ssid", clean.wifi_ssid) &&
       write_nvs_str(prefs, "pass", pass_to_store) &&
-      prefs.putBool("haptic", cfg.haptic_enabled) == 1U &&
-      prefs.putBool("spk", cfg.speaker_enabled) == 1U &&
-      prefs.putBool("chime", cfg.hourly_chime) == 1U &&
-      prefs.putBool("tilt", cfg.tilt_wake_enabled) == 1U &&
-      prefs.putUShort("aod_s", cfg.aod_timeout_s) == sizeof(uint16_t) &&
-      prefs.putUShort("sleep_s", cfg.sleep_timeout_s) == sizeof(uint16_t) &&
+      prefs.putBool("haptic", clean.haptic_enabled) == 1U &&
+      prefs.putBool("spk", clean.speaker_enabled) == 1U &&
+      prefs.putBool("chime", clean.hourly_chime) == 1U &&
+      prefs.putBool("tilt", clean.tilt_wake_enabled) == 1U &&
+      prefs.putUShort("aod_s", clean.aod_timeout_s) == sizeof(uint16_t) &&
+      prefs.putUShort("sleep_s", clean.sleep_timeout_s) == sizeof(uint16_t) &&
       prefs.putUChar("preset", preset) == 1U &&
       prefs.putUChar("el_s", el_s) == 1U &&
-      prefs.putBool("alarm_en", cfg.alarm_enabled) == 1U &&
+      prefs.putBool("alarm_en", clean.alarm_enabled) == 1U &&
       prefs.putUChar("alarm_h", alarm_h) == 1U &&
       prefs.putUChar("alarm_m", alarm_m) == 1U &&
-      prefs.putBool("quiet_h", cfg.quiet_hours) == 1U &&
-      prefs.putBool("retro", cfg.retro_melody) == 1U &&
+      prefs.putBool("quiet_h", clean.quiet_hours) == 1U &&
+      prefs.putBool("retro", clean.retro_melody) == 1U &&
       prefs.putBool("init", true) == 1U;
   prefs.end();
   return ok;

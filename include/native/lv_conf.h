@@ -1798,7 +1798,9 @@
 #endif /*LV_USE_QNX*/
 
 /** Open a window on a PC desktop with SDL2 and read mouse and keyboard input. */
+#ifndef LV_USE_SDL
 #define LV_USE_SDL 1
+#endif
 
 #if LV_USE_SDL
 /** SDL include path */
