@@ -127,3 +127,70 @@ test('the owner hub can reconnect after a rejected hotspot key', async () => {
     await browser.close();
   }
 });
+
+test('the owner hub manages multiple saved Wi-Fi networks safely', async () => {
+  const executablePath = process.env.STOPWATCH_CHROME || [
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe')
+  ].find(candidate => candidate && existsSync(candidate));
+  assert.ok(executablePath, 'Install Chrome or Edge, or set STOPWATCH_CHROME.');
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    let savedBody = null;
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route(watchUrl + '/api/**', async route => {
+      const request = route.request();
+      const endpoint = new URL(request.url()).pathname;
+      const headers = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'x-setup-token,content-type',
+        'access-control-allow-methods': 'GET,POST,OPTIONS'
+      };
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      if (endpoint === '/api/config' && request.method() === 'POST') {
+        savedBody = JSON.parse(request.postData());
+        return route.fulfill({ headers, json: { ok: true } });
+      }
+      const data = {
+        '/api/status': { ok: true, bat_valid: true, bat_pct: 80, bat_mv: 4050, wifi: true, wifi_ssid: 'Home<1>', ip: '192.168.1.5', rssi: -55, wifi_count: 2 },
+        '/api/config': {
+          ok: true,
+          city: 'ZURICH',
+          ssid: 'Home<1>',
+          wifi_set: true,
+          wifi_networks: [
+            { ssid: 'Home<1>', has_pass: true },
+            { ssid: 'OldHouse', has_pass: true }
+          ]
+        },
+        '/api/scan': { ok: true, aps: [] },
+        '/api/logs': { ok: true, logs: ['ok'] }
+      }[endpoint];
+      return route.fulfill({ headers, json: data });
+    });
+    await page.goto(ownerHub);
+    await page.getByRole('tab', { name: 'Configure Watch' }).click();
+    await page.locator('#http-token').fill('TEST-KEY');
+    await page.locator('button[onclick="connectHttp()"]').click();
+    await page.waitForFunction(() => document.getElementById('wifi-list').textContent.includes('Home<1>'));
+    assert.equal(await page.locator('#wifi-list').innerHTML().then(h => h.includes('<1>')), false);
+    assert.match(await page.locator('#t-wifi').textContent(), /Home<1>/);
+
+    await page.getByRole('button', { name: 'Remove OldHouse', exact: true }).click();
+    await page.locator('#cfg-ssid').fill('SecondHouse');
+    await page.locator('#cfg-pass').fill('NewHouseKey!');
+    await page.getByRole('button', { name: 'Add / Update Network', exact: true }).click();
+    await page.getByRole('button', { name: 'Save Directly to Watch', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('setup-msg').textContent.includes('Saved persistently'));
+
+    assert.deepEqual(savedBody.wifi_networks, [
+      { ssid: 'Home<1>', clear_pass: false },
+      { ssid: 'SecondHouse', clear_pass: false, pass: 'NewHouseKey!' }
+    ]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

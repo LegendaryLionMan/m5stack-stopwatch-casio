@@ -15,6 +15,7 @@ Run `python tools/project.py doctor`, `python -B -m unittest discover -s "03. Te
 
 | Date | Scope | Result |
 | --- | --- | --- |
+| 2026-12-22 | Multi-Wi-Fi credential storage & strongest-RSSI roaming (`feat/multi-wifi-roaming`) | Passed 28/28 native QA tests + deterministic screenshots (caught & fixed empty `wifi_networks: []` re-seed bug), 2/2 companion Playwright tests (`hotspot.test.cjs` including XSS-safe multi-Wi-Fi add/remove/save), 102/102 host tests (3 skips), security/doc/visual checks, both ESP32-S3 builds (`24.4%` Flash, `17.5–17.6%` DRAM), and sanitized `COM3` hardware test (legacy migration into `wifi_networks`, masked exports, append/remove dummy network preserving original `has_pass`, async scan observed, `226K` DRAM / `5944K` PSRAM). Real two-house AP roaming pending owner confirmation. |
 | 2026-12-22 | Strict setup JSON (`src/watch/setup_json.h`) & hotspot 401/403 recovery (`quick-reference.html`) | Passed 27/27 native QA tests + deterministic screenshots, 86 host tests (3 template-only skips), companion Playwright test (`03. Testing/companion/hotspot.test.cjs`), both ESP32 builds, firmware budget (`24.2%` Flash / `17.0%` DRAM), and `COM3` hardware checks (strict JSON/trailing garbage/embedded NUL & CR, secret masking, 5 mode cycles, SoftAP on/off reconciliation, cold reboot `rtc_utc=true`, and release restore with `250K` DRAM / `5958K` PSRAM). Wi-Fi AP unreachable (`reason=201`), so live SNTP/weather fetch was skipped in this run. |
 
 ## VIS-001 · Visual regression checks

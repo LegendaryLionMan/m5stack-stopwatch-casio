@@ -788,6 +788,121 @@ bool run_tests() {
           c_after_moon == c_after_tv2 + 1,
           &passed, &failed);
 
+    // Multi-Wi-Fi storage, per-SSID password retention, masking, legacy compat & RSSI roaming ranker.
+    watch::WatchConfig mw;
+    const char mw_save[] =
+        "{\"wifi_networks\":["
+        "{\"ssid\":\"HomeNet\",\"pass\":\"PassHome1\"},"
+        "{\"ssid\":\"Caf\xC3\xA9 WiFi\",\"pass\":\"PassCafe2\"},"
+        "{\"ssid\":\"OpenGuest\",\"clear_pass\":true}"
+        "]}";
+    err_msg[0] = '\0';
+    const bool mw_parsed = watch::parse_watch_config_json(
+        mw_save, sizeof(mw_save) - 1, &mw, true, err_msg, sizeof(err_msg));
+    const bool mw_slots_ok =
+        mw_parsed && mw.wifi_network_count == 3U &&
+        strcmp(mw.wifi_ssid, "HomeNet") == 0 &&
+        strcmp(mw.wifi_password, "PassHome1") == 0 &&
+        strcmp(mw.wifi_networks[1].ssid, "Caf\xC3\xA9 WiFi") == 0 &&
+        strcmp(mw.wifi_networks[1].password, "PassCafe2") == 0 &&
+        strcmp(mw.wifi_networks[2].ssid, "OpenGuest") == 0 &&
+        mw.wifi_networks[2].password[0] == '\0';
+    // Reorder + add new network without pass: existing SSIDs keep own password; new SSID gets none.
+    const char mw_reorder[] =
+        "{\"wifi_networks\":["
+        "{\"ssid\":\"Caf\xC3\xA9 WiFi\"},"
+        "{\"ssid\":\"OtherHouse\"},"
+        "{\"ssid\":\"HomeNet\"}"
+        "]}";
+    const bool mw_reorder_ok =
+        watch::parse_watch_config_json(mw_reorder, sizeof(mw_reorder) - 1, &mw, true) &&
+        mw.wifi_network_count == 3U &&
+        strcmp(mw.wifi_networks[0].ssid, "Caf\xC3\xA9 WiFi") == 0 &&
+        strcmp(mw.wifi_networks[0].password, "PassCafe2") == 0 &&
+        strcmp(mw.wifi_networks[1].ssid, "OtherHouse") == 0 &&
+        mw.wifi_networks[1].password[0] == '\0' &&
+        strcmp(mw.wifi_networks[2].ssid, "HomeNet") == 0 &&
+        strcmp(mw.wifi_networks[2].password, "PassHome1") == 0;
+    char mw_masked[1024] = {};
+    const bool mw_masked_ok =
+        watch::format_watch_config_json(mw, true, mw_masked, sizeof(mw_masked)) &&
+        strstr(mw_masked, "PassHome1") == nullptr &&
+        strstr(mw_masked, "PassCafe2") == nullptr &&
+        strstr(mw_masked, "\"wifi_networks\"") != nullptr &&
+        strstr(mw_masked, "\"has_pass\":true") != nullptr &&
+        strstr(mw_masked, "\"has_pass\":false") != nullptr;
+    // Reject >5 networks, duplicate SSID, empty SSID, clear_pass+pass.
+    const char mw_too_many[] =
+        "{\"wifi_networks\":[{\"ssid\":\"A\"},{\"ssid\":\"B\"},{\"ssid\":\"C\"},"
+        "{\"ssid\":\"D\"},{\"ssid\":\"E\"},{\"ssid\":\"F\"}]}";
+    const char mw_dup[] =
+        "{\"wifi_networks\":[{\"ssid\":\"A\"},{\"ssid\":\"A\"}]}";
+    const char mw_empty_ssid[] =
+        "{\"wifi_networks\":[{\"ssid\":\"\"}]}";
+    const char mw_conflict_pw[] =
+        "{\"wifi_networks\":[{\"ssid\":\"A\",\"clear_pass\":true,\"pass\":\"secret\"}]}";
+    const bool mw_reject_ok =
+        !watch::parse_watch_config_json(mw_too_many, sizeof(mw_too_many) - 1, &mw, true) &&
+        !watch::parse_watch_config_json(mw_dup, sizeof(mw_dup) - 1, &mw, true) &&
+        !watch::parse_watch_config_json(mw_empty_ssid, sizeof(mw_empty_ssid) - 1, &mw, true) &&
+        !watch::parse_watch_config_json(mw_conflict_pw, sizeof(mw_conflict_pw) - 1, &mw, true) &&
+        mw.wifi_network_count == 3U;
+    // Ranker: picks strongest RSSI across multi-BSSID mesh APs and tie-breaks by slot order.
+    const watch::ScannedNetwork scan_list[] = {
+        {"UnknownAP", -30},
+        {"HomeNet", -78},
+        {"HomeNet", -52},
+        {"OtherHouse", -52},
+        {"Caf\xC3\xA9 WiFi", -64},
+    };
+    uint8_t ranked[watch::kMaxWifiNetworks] = {};
+    int8_t ranked_rssi[watch::kMaxWifiNetworks] = {};
+    const size_t ranked_n = watch::rank_matching_wifi_networks(
+        mw, scan_list, sizeof(scan_list) / sizeof(scan_list[0]),
+        ranked, ranked_rssi, watch::kMaxWifiNetworks);
+    const bool rank_ok =
+        ranked_n == 3U &&
+        ranked[0] == 1U && ranked_rssi[0] == -52 &&  // OtherHouse (slot 1 beats slot 2 tie)
+        ranked[1] == 2U && ranked_rssi[1] == -52 &&  // HomeNet best mesh BSSID -52
+        ranked[2] == 0U && ranked_rssi[2] == -64;    // Cafe WiFi
+    const watch::ScannedNetwork scan_none[] = {{"Stranger", -40}};
+    const bool rank_none_ok =
+        watch::rank_matching_wifi_networks(mw, scan_none, 1U, ranked, nullptr, 5U) == 0U;
+    // Legacy single-SSID update preserves secondary networks; clearing clears all.
+    const char mw_legacy_upd[] = "{\"ssid\":\"NewPrimary\",\"pass\":\"PriKey1\"}";
+    const bool mw_legacy_ok =
+        watch::parse_watch_config_json(mw_legacy_upd, sizeof(mw_legacy_upd) - 1, &mw, true) &&
+        mw.wifi_network_count == 3U &&
+        strcmp(mw.wifi_networks[0].ssid, "NewPrimary") == 0 &&
+        strcmp(mw.wifi_networks[0].password, "PriKey1") == 0 &&
+        strcmp(mw.wifi_networks[1].ssid, "OtherHouse") == 0 &&
+        strcmp(mw.wifi_networks[2].ssid, "HomeNet") == 0;
+    const char mw_legacy_clear[] = "{\"ssid\":\"\"}";
+    const bool mw_clear_ok =
+        watch::parse_watch_config_json(mw_legacy_clear, sizeof(mw_legacy_clear) - 1, &mw, true) &&
+        mw.wifi_network_count == 0U && !watch::has_saved_wifi(mw);
+    // Explicit empty array clears all.
+    mw.wifi_network_count = 0U;
+    snprintf(mw.wifi_ssid, sizeof(mw.wifi_ssid), "%s", "SeedNet");
+    snprintf(mw.wifi_password, sizeof(mw.wifi_password), "%s", "SeedPass");
+    const char mw_empty_arr[] = "{\"wifi_networks\":[]}";
+    const bool mw_empty_arr_ok =
+        watch::parse_watch_config_json(mw_empty_arr, sizeof(mw_empty_arr) - 1, &mw, true) &&
+        mw.wifi_network_count == 0U && !watch::has_saved_wifi(mw);
+    const bool mw_all_ok =
+        mw_slots_ok && mw_reorder_ok && mw_masked_ok && mw_reject_ok &&
+        rank_ok && rank_none_ok && mw_legacy_ok && mw_clear_ok && mw_empty_arr_ok;
+    if (!mw_all_ok) {
+        fprintf(stderr,
+                "mw fail: slots=%d reorder=%d masked=%d reject=%d rank=%d rank_none=%d legacy=%d clear=%d empty=%d err=%s\n",
+                mw_slots_ok, mw_reorder_ok, mw_masked_ok, mw_reject_ok,
+                rank_ok, rank_none_ok, mw_legacy_ok, mw_clear_ok, mw_empty_arr_ok,
+                err_msg);
+    }
+    check("manages up to 5 Wi-Fi credentials, masks exports, ranks RSSI, keeps legacy compat",
+          mw_all_ok,
+          &passed, &failed);
+
     printf("Feature tests: %u passed, %u failed.\n", passed, failed);
     return failed == 0;
 }

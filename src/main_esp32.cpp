@@ -33,7 +33,9 @@ constexpr uint32_t kUiRefreshMs = 200;
 constexpr uint32_t kFastUiRefreshMs = 20;  // ~50 Hz smooth Chrono centiseconds.
 constexpr uint32_t kAodUiRefreshMs = 1000;
 constexpr uint32_t kWifiSyncIntervalMs = 5u * 60u * 1000u;  // 5-min Wi-Fi sync duty cycle.
+constexpr uint32_t kWifiScanTimeoutMs = 6000;
 constexpr uint32_t kWifiConnectTimeoutMs = 14000;
+constexpr uint32_t kWifiMultiConnectTimeoutMs = 10000;
 constexpr uint32_t kNtpSettleWaitMs = 5000;
 constexpr uint32_t kDiagnosticIntervalMs = 5000;
 constexpr uint32_t kBootHealthyConfirmMs = 10000;
@@ -43,8 +45,9 @@ constexpr int kMaxWeatherResponseBytes = 16384;
 
 enum class WifiSyncState : uint8_t {
     Off = 0,
-    Connecting = 1,
-    Syncing = 2,
+    Scanning = 1,
+    Connecting = 2,
+    Syncing = 3,
 };
 
 struct WeatherSharedState {
@@ -134,6 +137,10 @@ bool s_rtc_synced = false;
 bool s_wifi_listener_registered = false;
 WifiSyncState s_wifi_sync = WifiSyncState::Off;
 bool s_force_wifi_sync_now = true;
+uint8_t s_wifi_candidates[watch::kMaxWifiNetworks] = {};
+uint8_t s_wifi_candidate_count = 0;
+uint8_t s_wifi_candidate_pos = 0;
+int8_t s_last_connected_wifi_idx = -1;
 
 // Background weather task state (runs on Core 0 so Core 1 UI/buttons stay instant).
 portMUX_TYPE s_wx_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -367,9 +374,65 @@ void set_wifi_sync_state(WifiSyncState next) {
                      static_cast<uint8_t>(next), __ATOMIC_RELAXED);
 }
 
+void cancel_wifi_scan_if_running() {
+    if (s_wifi_sync == WifiSyncState::Scanning) {
+        WiFi.scanDelete();
+        set_wifi_sync_state(WifiSyncState::Off);
+    }
+}
+
+void build_fallback_wifi_candidates() {
+    watch::normalize_wifi_networks(&s_config);
+    s_wifi_candidate_count = 0U;
+    s_wifi_candidate_pos = 0U;
+    if (s_config.wifi_network_count == 0U) return;
+    if (s_last_connected_wifi_idx >= 0 &&
+        static_cast<uint8_t>(s_last_connected_wifi_idx) < s_config.wifi_network_count) {
+        s_wifi_candidates[s_wifi_candidate_count++] =
+            static_cast<uint8_t>(s_last_connected_wifi_idx);
+    }
+    for (uint8_t i = 0U; i < s_config.wifi_network_count; ++i) {
+        if (s_last_connected_wifi_idx >= 0 &&
+            i == static_cast<uint8_t>(s_last_connected_wifi_idx)) {
+            continue;
+        }
+        s_wifi_candidates[s_wifi_candidate_count++] = i;
+    }
+}
+
+void begin_wifi_candidate_connect(uint32_t now, uint8_t pos) {
+    if (pos >= s_wifi_candidate_count) return;
+    const uint8_t idx = s_wifi_candidates[pos];
+    if (idx >= s_config.wifi_network_count) return;
+    const watch::WifiCredential & net = s_config.wifi_networks[idx];
+    s_wifi_candidate_pos = pos;
+    s_wifi_state_since_ms = now;
+    set_wifi_sync_state(WifiSyncState::Connecting);
+    s_ntp_requested = false;
+    s_sntp_packet_received = false;
+    s_rtc_synced = false;
+    s_weather_fetched_this_burst = false;
+    s_state.wifi_connected = false;
+    s_state.wifi_rssi = 0;
+    s_state.wifi_ssid[0] = '\0';
+    WiFi.mode(watch::hw::portal_softap_active() ? WIFI_AP_STA : WIFI_STA);
+    WiFi.begin(net.ssid, net.password[0] != '\0' ? net.password : nullptr);
+    Serial.printf("[wifi] connecting candidate %u/%u (slot %u/%u)...\n",
+                  static_cast<unsigned>(pos + 1U),
+                  static_cast<unsigned>(s_wifi_candidate_count),
+                  static_cast<unsigned>(idx + 1U),
+                  static_cast<unsigned>(s_config.wifi_network_count));
+    watch::log_push_fmt("WiFi try %u/%u",
+                        static_cast<unsigned>(pos + 1U),
+                        static_cast<unsigned>(s_wifi_candidate_count));
+}
+
 void stop_station_radio() {
     if (sntp_enabled()) {
         sntp_stop();
+    }
+    if (s_wifi_sync == WifiSyncState::Scanning) {
+        WiFi.scanDelete();
     }
     WiFi.disconnect(true, true);
     if (!watch::hw::portal_softap_active()) {
@@ -379,8 +442,11 @@ void stop_station_radio() {
     s_ntp_requested = false;
     s_sntp_packet_received = false;
     s_force_wifi_sync_now = false;
+    s_wifi_candidate_count = 0U;
+    s_wifi_candidate_pos = 0U;
     s_state.wifi_connected = false;
     s_state.wifi_rssi = 0;
+    s_state.wifi_ssid[0] = '\0';
     portENTER_CRITICAL(&s_wx_mux);
     ++s_wx_shared.generation;
     s_wx_shared.done = false;
@@ -388,7 +454,7 @@ void stop_station_radio() {
 }
 
 void reconcile_wifi_after_portal_close(uint32_t now) {
-    if (s_boot_health.safe_mode || strlen(s_config.wifi_ssid) == 0U) {
+    if (s_boot_health.safe_mode || !watch::has_saved_wifi(s_config)) {
         stop_station_radio();
         return;
     }
@@ -404,21 +470,39 @@ void start_wifi_sync(uint32_t now) {
         s_wifi_listener_registered = true;
     }
     s_force_wifi_sync_now = false;
-    if (s_boot_health.safe_mode || strlen(s_config.wifi_ssid) == 0) {
+    watch::normalize_wifi_networks(&s_config);
+    if (s_boot_health.safe_mode || !watch::has_saved_wifi(s_config)) {
         stop_station_radio();
         return;
     }
     s_last_wifi_sync_ms = now;
     s_wifi_state_since_ms = now;
-    set_wifi_sync_state(WifiSyncState::Connecting);
     s_ntp_requested = false;
     s_sntp_packet_received = false;
     s_rtc_synced = false;
     s_weather_fetched_this_burst = false;
-    WiFi.mode(watch::hw::portal_softap_active() ? WIFI_AP_STA : WIFI_STA);
-    WiFi.begin(s_config.wifi_ssid, s_config.wifi_password);
-    Serial.printf("[wifi] 5m sync burst connecting to '%s'...\n", s_config.wifi_ssid);
-    watch::log_push("WiFi sync burst");
+    if (s_config.wifi_network_count > 1U && !watch::hw::portal_softap_active()) {
+        s_wifi_candidate_count = 0U;
+        s_wifi_candidate_pos = 0U;
+        WiFi.mode(WIFI_STA);
+        WiFi.disconnect(false, false);
+        set_wifi_sync_state(WifiSyncState::Scanning);
+        const int scan_ret = WiFi.scanNetworks(/*async=*/true, /*show_hidden=*/false,
+                                               /*passive=*/false, /*max_ms_per_chan=*/120);
+        if (scan_ret == WIFI_SCAN_FAILED) {
+            Serial.println("[wifi] async scan failed; falling back to saved order.");
+            watch::log_push("WiFi scan fail");
+            build_fallback_wifi_candidates();
+            begin_wifi_candidate_connect(now, 0U);
+            return;
+        }
+        Serial.printf("[wifi] 5m sync burst scanning %u saved networks...\n",
+                      static_cast<unsigned>(s_config.wifi_network_count));
+        watch::log_push("WiFi scan...");
+        return;
+    }
+    build_fallback_wifi_candidates();
+    begin_wifi_candidate_connect(now, 0U);
 }
 
 bool read_clock(watch::State * state);
@@ -446,7 +530,7 @@ void update_network(uint32_t now) {
     if (wx_harvest) {
         s_weather_fetched_this_burst = true;
         if (wx_done_gen == wx_cur_gen &&
-            !s_boot_health.safe_mode && strlen(s_config.wifi_ssid) > 0U) {
+            !s_boot_health.safe_mode && watch::has_saved_wifi(s_config)) {
             if (wx_ok) {
                 s_state.weather = wx_result;
                 Serial.printf("Weather updated: current=%s sun=%s hum=%s wind=%s\n",
@@ -464,13 +548,14 @@ void update_network(uint32_t now) {
         }
     }
 
-    if (s_boot_health.safe_mode || strlen(s_config.wifi_ssid) == 0) {
+    if (s_boot_health.safe_mode || !watch::has_saved_wifi(s_config)) {
         if (s_wifi_sync != WifiSyncState::Off ||
             (WiFi.getMode() & WIFI_MODE_STA) != 0) {
             stop_station_radio();
         } else {
             s_state.wifi_connected = false;
             s_state.wifi_rssi = 0;
+            s_state.wifi_ssid[0] = '\0';
         }
         return;
     }
@@ -484,12 +569,87 @@ void update_network(uint32_t now) {
         return;
     }
 
+    if (s_wifi_sync == WifiSyncState::Scanning) {
+        if (watch::hw::portal_softap_active()) {
+            cancel_wifi_scan_if_running();
+            build_fallback_wifi_candidates();
+            begin_wifi_candidate_connect(now, 0U);
+            return;
+        }
+        const int n = WiFi.scanComplete();
+        if (n == WIFI_SCAN_RUNNING) {
+            if (now - s_wifi_state_since_ms >= kWifiScanTimeoutMs) {
+                Serial.println("[wifi] scan timeout; falling back to saved order.");
+                WiFi.scanDelete();
+                build_fallback_wifi_candidates();
+                begin_wifi_candidate_connect(now, 0U);
+            }
+            return;
+        }
+        if (n < 0) {
+            Serial.printf("[wifi] scan error=%d; falling back to saved order.\n", n);
+            WiFi.scanDelete();
+            build_fallback_wifi_candidates();
+            begin_wifi_candidate_connect(now, 0U);
+            return;
+        }
+        static constexpr size_t kMaxScanResults = 32;
+        watch::ScannedNetwork scanned[kMaxScanResults] = {};
+        size_t scanned_count = 0U;
+        for (int i = 0; i < n; ++i) {
+            const String ss = WiFi.SSID(i);
+            if (ss.length() == 0U || ss.length() > 32U) continue;
+            const int32_t rssi = WiFi.RSSI(i);
+            bool found_dup = false;
+            for (size_t j = 0U; j < scanned_count; ++j) {
+                if (strcmp(scanned[j].ssid, ss.c_str()) == 0) {
+                    if (rssi > scanned[j].rssi) scanned[j].rssi = rssi;
+                    found_dup = true;
+                    break;
+                }
+            }
+            if (!found_dup && scanned_count < kMaxScanResults) {
+                snprintf(scanned[scanned_count].ssid,
+                         sizeof(scanned[scanned_count].ssid), "%s", ss.c_str());
+                scanned[scanned_count].rssi = rssi;
+                ++scanned_count;
+            }
+        }
+        WiFi.scanDelete();
+        s_wifi_candidate_count = static_cast<uint8_t>(
+            watch::rank_matching_wifi_networks(
+                s_config, scanned, scanned_count,
+                s_wifi_candidates, nullptr, watch::kMaxWifiNetworks));
+        s_wifi_candidate_pos = 0U;
+        if (s_wifi_candidate_count == 0U) {
+            Serial.printf("[wifi] %u APs seen; 0 saved in range; sleeping 5 min.\n",
+                          static_cast<unsigned>(scanned_count));
+            watch::log_push("WiFi: none in range");
+            stop_station_radio();
+            return;
+        }
+        Serial.printf("[wifi] %u/%u saved networks in range; trying strongest.\n",
+                      static_cast<unsigned>(s_wifi_candidate_count),
+                      static_cast<unsigned>(s_config.wifi_network_count));
+        begin_wifi_candidate_connect(now, 0U);
+        return;
+    }
+
     if (WiFi.status() == WL_CONNECTED) {
         s_state.wifi_connected = true;
         s_state.wifi_rssi = static_cast<int8_t>(WiFi.RSSI());
         if (s_wifi_sync == WifiSyncState::Connecting) {
             set_wifi_sync_state(WifiSyncState::Syncing);
             s_wifi_state_since_ms = now;
+            if (s_wifi_candidate_pos < s_wifi_candidate_count) {
+                const uint8_t idx = s_wifi_candidates[s_wifi_candidate_pos];
+                if (idx < s_config.wifi_network_count) {
+                    s_last_connected_wifi_idx = static_cast<int8_t>(idx);
+                    snprintf(s_state.wifi_ssid, sizeof(s_state.wifi_ssid), "%s",
+                             s_config.wifi_networks[idx].ssid);
+                }
+            }
+            watch::log_push("WiFi connected");
         }
         if (!s_ntp_requested) {
             sntp_set_time_sync_notification_cb(on_sntp_time_synced);
@@ -546,11 +706,23 @@ void update_network(uint32_t now) {
     } else {
         s_state.wifi_connected = false;
         s_state.wifi_rssi = 0;
+        s_state.wifi_ssid[0] = '\0';
+        const uint32_t connect_timeout_ms =
+            (s_wifi_candidate_count > 1U) ? kWifiMultiConnectTimeoutMs
+                                          : kWifiConnectTimeoutMs;
         if (!watch::hw::portal_is_active() &&
-            (now - s_wifi_state_since_ms >= kWifiConnectTimeoutMs)) {
-            Serial.println("[wifi] connect timeout; radio sleeping for 5 min.");
-            watch::log_push("WiFi timeout (5m)");
-            stop_station_radio();
+            (now - s_wifi_state_since_ms >= connect_timeout_ms)) {
+            if (static_cast<uint8_t>(s_wifi_candidate_pos + 1U) <
+                s_wifi_candidate_count) {
+                Serial.println("[wifi] candidate timeout; trying next saved network.");
+                WiFi.disconnect(false, false);
+                begin_wifi_candidate_connect(
+                    now, static_cast<uint8_t>(s_wifi_candidate_pos + 1U));
+            } else {
+                Serial.println("[wifi] connect timeout; radio sleeping for 5 min.");
+                watch::log_push("WiFi timeout (5m)");
+                stop_station_radio();
+            }
         }
     }
 }
@@ -834,6 +1006,7 @@ void handle_buttons(uint32_t now) {
                     watch::hw::stop_portal();
                     reconcile_wifi_after_portal_close(now);
                 } else {
+                    cancel_wifi_scan_if_running();
                     watch::hw::start_portal(true);
                 }
                 watch::hw::play_key_chirp();
@@ -880,9 +1053,11 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
             if (!watch::timer_session_active(s_timer)) {
                 watch::timer_init(&s_timer, s_config.timer_preset_idx);
             }
-            if (s_config.wifi_ssid[0] == '\0') {
+            if (!watch::has_saved_wifi(s_config)) {
                 stop_station_radio();
             } else {
+                if (s_wifi_sync != WifiSyncState::Off) stop_station_radio();
+                s_last_connected_wifi_idx = -1;
                 s_force_wifi_sync_now = true;
             }
             watch::log_push("Config reset NVS");
@@ -898,9 +1073,12 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
             if (ev.feedback_changed) {
                 sync_feedback_config();
             }
-            if (ev.ssid_cleared || s_config.wifi_ssid[0] == '\0') {
+            if (ev.ssid_cleared || !watch::has_saved_wifi(s_config)) {
+                s_last_connected_wifi_idx = -1;
                 stop_station_radio();
             } else if (ev.network_changed) {
+                if (s_wifi_sync != WifiSyncState::Off) stop_station_radio();
+                s_last_connected_wifi_idx = -1;
                 s_force_wifi_sync_now = true;
             }
             refresh = true;
@@ -913,6 +1091,7 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
             refresh = true;
             break;
         case watch::hw::PortalAction::PortalOn:
+            cancel_wifi_scan_if_running();
             watch::hw::start_portal(true);
             refresh = true;
             break;
@@ -1087,8 +1266,8 @@ void maybe_sleep_on_battery(uint32_t now) {
 }  // namespace
 
 void setup() {
-    Serial.setRxBufferSize(1024);
-    Serial.setTxBufferSize(1024);
+    Serial.setRxBufferSize(2048);
+    Serial.setTxBufferSize(2048);
     Serial.begin(115200);
     s_boot_ms = millis();
     const esp_reset_reason_t reset_reason = esp_reset_reason();

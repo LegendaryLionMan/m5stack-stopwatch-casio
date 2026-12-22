@@ -24,7 +24,7 @@ namespace {
 
 constexpr uint16_t kDnsPort = 53;
 constexpr uint16_t kHttpPort = 80;
-constexpr size_t kSerialRequestMax = 511;
+constexpr size_t kSerialRequestMax = 1535;
 constexpr size_t kMaxScannedAps = 8;
 
 struct ScannedAp {
@@ -79,6 +79,11 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
 .pill{background:#0f172a;border:1px solid #334155;border-radius:999px;padding:4px 10px}
 .auth-row{display:flex;gap:8px;align-items:center}
 .auth-row input{flex:1}
+.net-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.net-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid #334155;border-radius:8px;background:#0f172a;font-size:.84rem}
+.net-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.net-acts{display:flex;gap:6px;flex-shrink:0}
+.net-acts button{padding:6px 10px;font-size:.78rem}
 </style>
 </head>
 <body>
@@ -114,12 +119,14 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
       <div><label>Longitude</label><input id="lon" type="number" step="0.0001"></div>
     </div>
     <div class="row">
-      <div><label>Wi-Fi SSID</label><input id="ssid" list="aplist"><datalist id="aplist"></datalist></div>
+      <div><label>Wi-Fi SSID</label><input id="ssid" list="aplist" placeholder="Add house / office Wi-Fi"><datalist id="aplist"></datalist></div>
       <div><label>Wi-Fi Password (blank keeps current on same SSID)</label><input id="pass" type="password" placeholder="Leave blank to retain"></div>
     </div>
-    <div class="checks" style="margin-top:4px">
-      <label class="chk"><input id="wifi_open" type="checkbox" onchange="toggleOpenWifi()"> Open Wi-Fi (no password)</label>
+    <div class="btns" style="margin-top:6px;align-items:center">
+      <label class="chk" style="margin-right:auto"><input id="wifi_open" type="checkbox" onchange="toggleOpenWifi()"> Open Wi-Fi (no password)</label>
+      <button type="button" class="sec" onclick="addOrUpdateWifi()">Add / Update Network</button>
     </div>
+    <div id="wifi-list" class="net-list"></div>
     <div class="row">
       <div><label>AOD Timeout (s, 0=off)</label><input id="aod_s" type="number" min="0" max="600"></div>
       <div><label>Light Sleep Timeout (s, 0=off)</label><input id="sleep_s" type="number" min="0" max="3600"></div>
@@ -148,6 +155,7 @@ pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:10px;o
 <script>
 const $ = id => document.getElementById(id);
 let sessionToken = '';
+let wifiNetworks = [];
 
 function authHeaders(extra){
   const h = Object.assign({}, extra || {});
@@ -161,6 +169,94 @@ function toggleOpenWifi(){
   if (open) $('pass').value = '';
 }
 
+function renderWifiList(){
+  const box = $('wifi-list');
+  box.textContent = '';
+  if (!wifiNetworks.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:.82rem;color:#94a3b8';
+    empty.textContent = 'No saved Wi-Fi networks (offline mode). Add up to 5.';
+    box.appendChild(empty);
+    return;
+  }
+  wifiNetworks.forEach((n, idx) => {
+    const row = document.createElement('div');
+    row.className = 'net-item';
+    const meta = document.createElement('div');
+    meta.className = 'net-meta';
+    const badge = n.clearPass ? 'Open' : (n.pass ? 'New key' : (n.hasPass ? 'Saved' : 'Open'));
+    meta.textContent = '#' + (idx + 1) + ' ' + n.ssid + ' (' + badge + ')';
+    const acts = document.createElement('div');
+    acts.className = 'net-acts';
+    if (idx > 0) {
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.className = 'sec';
+      up.textContent = 'Up';
+      up.onclick = () => {
+        const tmp = wifiNetworks[idx - 1];
+        wifiNetworks[idx - 1] = wifiNetworks[idx];
+        wifiNetworks[idx] = tmp;
+        renderWifiList();
+      };
+      acts.appendChild(up);
+    }
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'warn';
+    rm.textContent = 'Remove';
+    rm.onclick = () => {
+      wifiNetworks.splice(idx, 1);
+      renderWifiList();
+    };
+    acts.appendChild(rm);
+    row.appendChild(meta);
+    row.appendChild(acts);
+    box.appendChild(row);
+  });
+}
+
+function foldCurrentWifiInput(){
+  const ssid = $('ssid').value.trim();
+  if (!ssid) return true;
+  const open = $('wifi_open').checked;
+  const pass = open ? '' : $('pass').value;
+  const idx = wifiNetworks.findIndex(n => n.ssid === ssid);
+  if (idx >= 0) {
+    if (open) {
+      wifiNetworks[idx].clearPass = true;
+      wifiNetworks[idx].pass = '';
+      wifiNetworks[idx].hasPass = false;
+    } else if (pass) {
+      wifiNetworks[idx].clearPass = false;
+      wifiNetworks[idx].pass = pass;
+      wifiNetworks[idx].hasPass = true;
+    }
+  } else {
+    if (wifiNetworks.length >= 5) {
+      $('msg').textContent = 'Maximum 5 Wi-Fi networks saved. Remove one first.';
+      return false;
+    }
+    wifiNetworks.push({ ssid, hasPass: !open && !!pass, pass, clearPass: open });
+  }
+  $('ssid').value = '';
+  $('pass').value = '';
+  $('wifi_open').checked = false;
+  toggleOpenWifi();
+  renderWifiList();
+  return true;
+}
+
+function addOrUpdateWifi(){
+  if (!$('ssid').value.trim()) {
+    $('msg').textContent = 'Enter a Wi-Fi SSID first.';
+    return;
+  }
+  if (foldCurrentWifiInput()) {
+    $('msg').textContent = 'Updated list (' + wifiNetworks.length + '/5). Click Save to Watch NVS.';
+  }
+}
+
 function renderStatus(st){
   const root = $('status');
   root.textContent = '';
@@ -170,7 +266,7 @@ function renderStatus(st){
     ['Steps: ', String(st.steps ?? 0)],
     ['Heap: ', (st.dram_kb || 0) + 'KB / PSRAM ' + (st.psram_kb || 0) + 'KB'],
     ['CPU: ', (st.cpu_mhz || 240) + 'MHz'],
-    ['Wi-Fi: ', st.wifi ? (st.ip || 'ON') : 'off'],
+    ['Wi-Fi: ', st.wifi ? ((st.wifi_ssid ? st.wifi_ssid + ' ' : '') + (st.ip || 'ON')) : ('off (' + (st.wifi_count || 0) + ' saved)')],
     [st.safe_mode ? 'SAFE MODE' : 'Strikes: ', st.safe_mode ? '' : String(st.boot_strikes ?? 0), !!st.safe_mode]
   ];
   for (const [k, v, warn] of items) {
@@ -242,9 +338,23 @@ async function loadAll(){
   $('tz').value = cf.tz || '';
   $('lat').value = cf.lat ?? 999;
   $('lon').value = cf.lon ?? 999;
-  $('ssid').value = cf.ssid || '';
-  $('wifi_open').checked = !!(cf.ssid && !cf.wifi_set);
+  if (Array.isArray(cf.wifi_networks)) {
+    wifiNetworks = cf.wifi_networks.slice(0, 5).map(n => ({
+      ssid: n.ssid || '',
+      hasPass: !!n.has_pass,
+      pass: '',
+      clearPass: !n.has_pass
+    }));
+  } else if (cf.ssid) {
+    wifiNetworks = [{ ssid: cf.ssid, hasPass: !!cf.wifi_set, pass: '', clearPass: !cf.wifi_set }];
+  } else {
+    wifiNetworks = [];
+  }
+  $('ssid').value = '';
+  $('pass').value = '';
+  $('wifi_open').checked = false;
   toggleOpenWifi();
+  renderWifiList();
   $('aod_s').value = cf.aod_s ?? 25;
   $('sleep_s').value = cf.sleep_s ?? 90;
   $('el_s').value = cf.el_s ?? 5;
@@ -262,11 +372,15 @@ async function saveCfg(){
     $('msg').textContent = 'Unlock session with the Setup Key first.';
     return;
   }
+  if (!foldCurrentWifiInput()) return;
   const body = {
     city: $('city').value, tz: $('tz').value,
     lat: parseFloat($('lat').value), lon: parseFloat($('lon').value),
-    ssid: $('ssid').value,
-    clear_pass: $('wifi_open').checked,
+    wifi_networks: wifiNetworks.map(n => {
+      const item = { ssid: n.ssid, clear_pass: !!n.clearPass };
+      if (!n.clearPass && n.pass) item.pass = n.pass;
+      return item;
+    }),
     aod_s: parseInt($('aod_s').value||'25',10),
     sleep_s: parseInt($('sleep_s').value||'90',10),
     el_s: parseInt($('el_s').value||'5',10),
@@ -274,7 +388,6 @@ async function saveCfg(){
     haptic: $('haptic').checked, speaker: $('speaker').checked,
     chime: $('chime').checked, tilt_wake: $('tilt').checked
   };
-  if (!$('wifi_open').checked && $('pass').value) body.pass = $('pass').value;
   try {
     const { data: r } = await apiJson('/api/config', {
       method: 'POST',
@@ -283,7 +396,8 @@ async function saveCfg(){
     });
     $('msg').textContent = r.ok ? 'Saved to NVS flash!' : ('Error: ' + (r.error || 'failed'));
     if (r.ok) {
-      $('pass').value = '';
+      wifiNetworks.forEach(n => { if (!n.clearPass && n.pass) n.hasPass = true; n.pass = ''; });
+      renderWifiList();
       setTimeout(() => { loadAll().catch(()=>{}); }, 300);
     }
   } catch (e) {
@@ -397,6 +511,8 @@ void build_status_json(const PortalRuntimeContext& ctx, JsonDocument* doc) {
   (*doc)["charging"] = st.battery_charging;
   (*doc)["wifi"] = st.wifi_connected;
   (*doc)["rssi"] = st.wifi_rssi;
+  (*doc)["wifi_ssid"] = st.wifi_connected ? st.wifi_ssid : "";
+  (*doc)["wifi_count"] = ctx.config != nullptr ? ctx.config->wifi_network_count : 0;
   (*doc)["ip"] = st.wifi_connected ? WiFi.localIP().toString() : String("");
   (*doc)["ap"] = s_ap_running;
   (*doc)["ap_ssid"] = s_ap_ssid;
@@ -552,12 +668,11 @@ bool apply_config_update(const char* json, size_t len, WatchConfig* cfg,
   }
 
   *cfg = next;
-  if (strcmp(prev.wifi_ssid, next.wifi_ssid) != 0 ||
-      strcmp(prev.wifi_password, next.wifi_password) != 0 ||
+  if (!wifi_networks_equal(prev, next) ||
       strcmp(prev.timezone, next.timezone) != 0) {
     ev->network_changed = true;
   }
-  if (next.wifi_ssid[0] == '\0') {
+  if (!has_saved_wifi(next)) {
     ev->ssid_cleared = true;
   }
   if (prev.haptic_enabled != next.haptic_enabled ||
@@ -636,7 +751,7 @@ void handle_http_routes() {
       s_server.send(503, "application/json", "{\"ok\":false}");
       return;
     }
-    char buf[512];
+    char buf[1024];
     if (!format_watch_config_json(*s_active_ctx->config, true, buf, sizeof(buf))) {
       s_server.send(500, "application/json", "{\"ok\":false}");
       return;
@@ -832,7 +947,7 @@ void process_serial_line(const char* line, size_t len,
     JsonDocument resp;
     attach_id(resp);
     resp["cmd"] = "get_config";
-    char cfg_buf[512];
+    char cfg_buf[1024];
     if (format_watch_config_json(*ctx.config, true, cfg_buf, sizeof(cfg_buf))) {
       resp["ok"] = true;
       resp["config"] = serialized(cfg_buf);

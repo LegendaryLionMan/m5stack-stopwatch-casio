@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Multi-Wi-Fi Credential Storage & Strongest-RSSI Roaming**: Store up to 5 saved Wi-Fi networks (`wifi_networks[]` in config JSON, `wifi_n` + `w_s0..4`/`w_p0..4` in NVS `"casio_cfg"`, and optional `WATCH_WIFI_SSID_2..5` / `WATCH_WIFI_PASSWORD_2..5` compile fallbacks) with seamless upgrade from legacy single-SSID NVS installs, async non-blocking strongest-RSSI scanning (skipping scans while SoftAP is active), per-SSID password retention & masking (`has_pass`), DOM-safe management UIs in `quick-reference.html` and the on-watch SoftAP portal, connected `wifi_ssid` / `wifi_count` status fields, and native/Playwright regressions.
+
 ## [v1.1.4] - 2026-12-22
 
 ### Changed

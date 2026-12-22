@@ -72,7 +72,7 @@ Keep files under `src/hw/*` and `src/app/*` untouched (or extend cleanly) across
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\qa_native.ps1
    ```
-3. Build, flash, and capture live `COM` serial diagnostics (`[boot]`, `First LVGL flush`, `[casio]`, and `@JSON` Web Serial ping; set `Serial.setRxBufferSize(1024)` / `Serial.setTxBufferSize(1024)` before `Serial.begin(115200)` so `HWCDC` never trips its 256-byte TX ring buffer on JSON responses):
+3. Build, flash, and capture live `COM` serial diagnostics (`[boot]`, `First LVGL flush`, `[casio]`, and `@JSON` Web Serial ping; set `Serial.setRxBufferSize(2048)` / `Serial.setTxBufferSize(2048)` before `Serial.begin(115200)` so `HWCDC` never trips its 256-byte TX ring buffer on multi-Wi-Fi JSON responses):
    ```powershell
    pio run -e m5stack-stopwatch -t upload --upload-port COM3
    ```
