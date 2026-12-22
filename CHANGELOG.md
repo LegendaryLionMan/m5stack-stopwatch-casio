@@ -21,6 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Pull requests
 - Casio F-91W • Add a numbered screen guide and check release artwork (#11)
 
+### Fixed
+- **Strict Setup JSON Parsing & Hotspot Recovery**: Added `watch::parse_setup_json()` ([`src/watch/setup_json.h`](src/watch/setup_json.h)) to reject trailing garbage and non-objects across config, HTTP `/api/action`, and USB `@JSON` requests; switched `device_portal.cpp` command/action comparisons to `JsonString` and tightened `\r\n` / 511-byte serial framing; added epoch-guarded hotspot session cleanup and recovery on `401`/`403` in `quick-reference.html` with companion Playwright coverage in `03. Testing/companion/hotspot.test.cjs`.
+
 ## [v1.1.1] - 2026-12-17
 
 ### Changed

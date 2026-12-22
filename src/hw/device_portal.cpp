@@ -12,6 +12,7 @@
 
 #include "hw/device_storage.h"
 #include "watch_config.h"
+#include "watch/setup_json.h"
 
 #ifndef WATCH_AP_PREFIX
 #define WATCH_AP_PREFIX "CASIO-SW"
@@ -23,7 +24,7 @@ namespace {
 
 constexpr uint16_t kDnsPort = 53;
 constexpr uint16_t kHttpPort = 80;
-constexpr size_t kSerialLineCap = 512;
+constexpr size_t kSerialRequestMax = 511;
 constexpr size_t kMaxScannedAps = 8;
 
 struct ScannedAp {
@@ -43,7 +44,7 @@ char s_setup_token[16] = "";
 ScannedAp s_scan_cache[kMaxScannedAps] = {};
 size_t s_scan_count = 0;
 
-char s_serial_buf[kSerialLineCap] = {};
+char s_serial_buf[kSerialRequestMax + 1] = {};
 size_t s_serial_len = 0;
 bool s_serial_overflow = false;
 
@@ -431,7 +432,7 @@ void build_logs_json(JsonDocument* doc) {
   }
 }
 
-bool execute_and_queue_action(const char* name, const PortalRuntimeContext& ctx,
+bool execute_and_queue_action(JsonString name, const PortalRuntimeContext& ctx,
                               PortalEvents* ev, const char** err_out,
                               int* http_status_out) {
   auto fail = [&](int status, const char* err) {
@@ -439,7 +440,7 @@ bool execute_and_queue_action(const char* name, const PortalRuntimeContext& ctx,
     if (err_out != nullptr) *err_out = err;
     return false;
   };
-  if (name == nullptr || ev == nullptr) return fail(400, "invalid_action");
+  if (name.isNull() || ev == nullptr) return fail(400, "invalid_action");
 
   struct SimpleMap {
     const char* name;
@@ -466,13 +467,13 @@ bool execute_and_queue_action(const char* name, const PortalRuntimeContext& ctx,
 #endif
   };
   for (const auto& m : kSimpleActions) {
-    if (strcmp(name, m.name) == 0) {
+    if (name == m.name) {
       if (!ev->enqueue_action(m.action)) return fail(503, "queue_full");
       return true;
     }
   }
 
-  if (strcmp(name, "reset_config") == 0) {
+  if (name == "reset_config") {
     if (ctx.config == nullptr) return fail(503, "unavailable");
     WatchConfig next = *ctx.config;
     if (!reset_watch_config_defaults(&next)) {
@@ -485,7 +486,7 @@ bool execute_and_queue_action(const char* name, const PortalRuntimeContext& ctx,
     return true;
   }
 
-  if (strcmp(name, "erase_coredump") == 0) {
+  if (name == "erase_coredump") {
     if (!erase_coredump()) {
       return fail(500, "storage_failed");
     }
@@ -495,15 +496,14 @@ bool execute_and_queue_action(const char* name, const PortalRuntimeContext& ctx,
     return true;
   }
 
-  if (strcmp(name, "alarm_toggle") == 0 || strcmp(name, "alarm_hour") == 0 ||
-      strcmp(name, "alarm_min") == 0) {
+  if (name == "alarm_toggle" || name == "alarm_hour" || name == "alarm_min") {
     if (ctx.config == nullptr) return fail(503, "unavailable");
     WatchConfig next = *ctx.config;
     PortalAction act = PortalAction::AlarmToggle;
-    if (strcmp(name, "alarm_toggle") == 0) {
+    if (name == "alarm_toggle") {
       next.alarm_enabled = !next.alarm_enabled;
       act = PortalAction::AlarmToggle;
-    } else if (strcmp(name, "alarm_hour") == 0) {
+    } else if (name == "alarm_hour") {
       alarm_cycle_hour(&next);
       act = PortalAction::AlarmHour;
     } else {
@@ -718,14 +718,15 @@ void handle_http_routes() {
     }
     JsonDocument doc;
     const String body = s_server.arg("plain");
-    if (deserializeJson(doc, body) || !doc["name"].is<const char*>()) {
+    if (!parse_setup_json(body.c_str(), body.length(), doc) ||
+        !doc["name"].is<JsonString>()) {
       s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_action\"}");
       return;
     }
     const char* err_msg = "invalid_action";
     int status = 400;
     const bool ok = execute_and_queue_action(
-        doc["name"].as<const char*>(), *s_active_ctx, s_active_events,
+        doc["name"].as<JsonString>(), *s_active_ctx, s_active_events,
         &err_msg, &status);
     if (ok) {
       s_server.send(200, "application/json", "{\"ok\":true}");
@@ -761,7 +762,7 @@ void process_serial_line(const char* line, size_t len,
                          const PortalRuntimeContext& ctx, PortalEvents* ev) {
   if (line == nullptr || len < 2 || line[0] != '{') return;
   JsonDocument doc;
-  if (deserializeJson(doc, line, len) || !doc.is<JsonObject>()) {
+  if (!parse_setup_json(line, len, doc)) {
     Serial.println("@JSON:{\"ok\":false,\"error\":\"invalid_json\"}");
     return;
   }
@@ -773,8 +774,8 @@ void process_serial_line(const char* line, size_t len,
     }
   };
 
-  const char* cmd = doc["cmd"] | "";
-  if (strcmp(cmd, "ping") == 0) {
+  const auto cmd = doc["cmd"].as<JsonString>();
+  if (cmd == "ping") {
     JsonDocument resp;
     attach_id(resp);
     resp["ok"] = true;
@@ -784,7 +785,7 @@ void process_serial_line(const char* line, size_t len,
     return;
   }
 #if STOPWATCH_BENCH
-  if (strcmp(cmd, "get_perf") == 0) {
+  if (cmd == "get_perf") {
     const auto pf = watch::bench::snapshot();
     JsonDocument resp;
     attach_id(resp);
@@ -819,7 +820,7 @@ void process_serial_line(const char* line, size_t len,
     return;
   }
 #endif
-  if (strcmp(cmd, "get_status") == 0 && ctx.state != nullptr) {
+  if (cmd == "get_status" && ctx.state != nullptr) {
     JsonDocument resp;
     attach_id(resp);
     resp["cmd"] = "get_status";
@@ -827,7 +828,7 @@ void process_serial_line(const char* line, size_t len,
     send_serial_json(resp);
     return;
   }
-  if (strcmp(cmd, "get_config") == 0 && ctx.config != nullptr) {
+  if (cmd == "get_config" && ctx.config != nullptr) {
     JsonDocument resp;
     attach_id(resp);
     resp["cmd"] = "get_config";
@@ -842,7 +843,7 @@ void process_serial_line(const char* line, size_t len,
     send_serial_json(resp);
     return;
   }
-  if (strcmp(cmd, "set_config") == 0 && ctx.config != nullptr) {
+  if (cmd == "set_config" && ctx.config != nullptr) {
     String cfg_json;
     if (doc["config"].is<JsonObject>()) {
       serializeJson(doc["config"], cfg_json);
@@ -862,7 +863,7 @@ void process_serial_line(const char* line, size_t len,
     send_serial_json(resp);
     return;
   }
-  if (strcmp(cmd, "get_logs") == 0) {
+  if (cmd == "get_logs") {
     JsonDocument resp;
     attach_id(resp);
     resp["cmd"] = "get_logs";
@@ -870,8 +871,9 @@ void process_serial_line(const char* line, size_t len,
     send_serial_json(resp);
     return;
   }
-  if (strcmp(cmd, "action") == 0) {
-    const char* name = doc["name"] | "";
+  if (cmd == "action") {
+    const auto supplied_name = doc["name"].as<JsonString>();
+    const auto name = supplied_name.isNull() ? JsonString("") : supplied_name;
     const char* err_msg = "invalid_action";
     const bool ok =
         execute_and_queue_action(name, ctx, ev, &err_msg, nullptr);
@@ -888,7 +890,7 @@ void process_serial_line(const char* line, size_t len,
   attach_id(resp);
   resp["ok"] = false;
   resp["error"] = "unknown_cmd";
-  resp["cmd"] = cmd;
+  resp["cmd"] = cmd.isNull() ? JsonString("") : cmd;
   send_serial_json(resp);
 }
 
@@ -1005,9 +1007,11 @@ PortalEvents poll_portal_and_serial(const PortalRuntimeContext& ctx) {
   while (Serial.available() > 0) {
     const int ch = Serial.read();
     if (ch < 0) break;
-    if (ch == '\r') continue;
     if (ch == '\n') {
-      if (!s_serial_overflow && s_serial_len > 0) {
+      if (s_serial_len > 0 && s_serial_buf[s_serial_len - 1] == '\r') {
+        --s_serial_len;
+      }
+      if (!s_serial_overflow && s_serial_len > 0 && s_serial_len <= kSerialRequestMax) {
         s_serial_buf[s_serial_len] = '\0';
         process_serial_line(s_serial_buf, s_serial_len, ctx, &ev);
       }
@@ -1016,7 +1020,7 @@ PortalEvents poll_portal_and_serial(const PortalRuntimeContext& ctx) {
       continue;
     }
     if (s_serial_overflow) continue;
-    if (s_serial_len + 1 >= kSerialLineCap) {
+    if (s_serial_len == sizeof(s_serial_buf)) {
       s_serial_overflow = true;
       continue;
     }

@@ -16,6 +16,7 @@
 
 #include "hw/device_portal.h"
 #include "ui/watch_face.h"
+#include "watch/setup_json.h"
 #include "watch/watch_state.h"
 
 namespace {
@@ -230,6 +231,22 @@ bool check(const char * name, bool condition, unsigned * passed,
 bool run_tests() {
     unsigned passed = 0;
     unsigned failed = 0;
+    constexpr char setup_request[] = "{\"cmd\":\"ping\",\"id\":7}\t\r\n";
+    JsonDocument request;
+    const bool read_object =
+        watch::parse_setup_json(setup_request, sizeof(setup_request) - 1, request);
+    const auto command = request["cmd"].as<JsonString>();
+    const bool matches_request =
+        read_object && command == "ping" && request["id"].as<int>() == 7;
+    JsonDocument invalid_request;
+    const bool rejects_nonobject = !watch::parse_setup_json("[]", 2, invalid_request);
+    constexpr char trailing_request[] = "{\"cmd\":\"ping\"}extra";
+    JsonDocument trailing_doc;
+    const bool rejects_trailing = !watch::parse_setup_json(
+        trailing_request, sizeof(trailing_request) - 1, trailing_doc);
+    check("reads one setup object with whitespace and rejects arrays or trailing data",
+          matches_request && rejects_nonobject && rejects_trailing, &passed, &failed);
+
     watch::State state;
     state.time_valid = true;
     state.hour = 0;

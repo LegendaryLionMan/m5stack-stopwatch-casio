@@ -569,6 +569,7 @@
     let serialEpoch = 0;
     let httpBase = '';
     let httpToken = '';
+    let httpEpoch = 0;
     let nextSerialReqId = 1;
     const pendingSerialRequests = new Map();
 
@@ -740,21 +741,37 @@
       return p;
     }
 
-    function httpHeaders(extra) {
-      const h = Object.assign({}, extra || {});
-      const tok = httpToken || $('http-token').value.trim();
-      if (tok) h['X-Setup-Token'] = tok;
-      return h;
+    function clearHotspotSession(message, clearKey = true) {
+      httpEpoch++;
+      httpBase = '';
+      httpToken = '';
+      if (clearKey) $('http-token').value = '';
+      $('setup-msg').textContent = message;
+      if (serialPort) return;
+      setConnBadge('Not connected', false);
+      for (const id of ['t-bat', 't-steps', 't-wifi', 't-mem', 't-health']) {
+        $(id).textContent = '--';
+      }
+      $('btn-erase-core').style.display = 'none';
+      $('live-logs').textContent = message;
+      renderScanOptions([]);
     }
 
-    async function httpFetchJson(url, opts) {
+    async function httpFetchJson(url, opts, token = httpToken) {
+      const epoch = httpEpoch;
       const o = Object.assign({}, opts || {});
-      o.headers = httpHeaders(o.headers);
+      o.headers = Object.assign({}, o.headers || {}, { 'X-Setup-Token': token });
       const res = await fetch(url, o);
       let data = null;
       try { data = await res.json(); } catch (_) { data = { ok: false, error: 'http_' + res.status }; }
+      if (epoch !== httpEpoch) throw new Error('Watch hotspot connection changed.');
+      if (res.status === 403 && data && data.error === 'ap_only') {
+        throw new Error('Watch portal is only reachable on the watch SoftAP (http://192.168.4.1). Connect to the watch Wi-Fi hotspot.');
+      }
       if (res.status === 401 || res.status === 403) {
-        throw new Error('Unauthorized — enter the Setup Key shown on your watch (System Page 3).');
+        const message = 'Watch hotspot disconnected. Enter the Setup Key shown on System Page 3.';
+        clearHotspotSession(message);
+        throw new Error(message);
       }
       if (!res.ok && (!data || data.ok !== false)) {
         throw new Error('HTTP ' + res.status);
@@ -781,11 +798,14 @@
         $('setup-msg').textContent = 'Enter the on-watch Setup Key shown on System Page 3 first.';
         return;
       }
-      httpToken = tok;
+      clearHotspotSession('Connecting to the Watch HTTP Portal.', false);
+      const epoch = httpEpoch;
       try {
-        const st = await httpFetchJson(candidate + '/api/status');
+        const st = await httpFetchJson(candidate + '/api/status', undefined, tok);
         if (st && st.ok) {
           httpBase = candidate;
+          httpToken = tok;
+          if (serialPort) return;
           setConnBadge('HTTP ' + candidate.replace(/^https?:\/\//, ''), true);
           $('setup-msg').textContent = 'Connected to Watch HTTP Portal at ' + httpBase;
           updateTelemetryUi(st);
@@ -793,7 +813,7 @@
           await refreshTelemetry();
         }
       } catch (e) {
-        $('setup-msg').textContent = 'HTTP link failed: ' + e.message;
+        if (epoch === httpEpoch) $('setup-msg').textContent = 'HTTP link failed: ' + e.message;
       }
     }
 
@@ -864,9 +884,11 @@
           if (r.ok && r.config) applyConfigToForm(r.config);
           $('setup-msg').textContent = 'Loaded active settings from Watch flash via USB.';
         } else if (httpBase) {
+          const epoch = httpEpoch;
           const cf = await httpFetchJson(httpBase + '/api/config');
           applyConfigToForm(cf);
           const sc = await httpFetchJson(httpBase + '/api/scan').catch(() => ({ aps: [] }));
+          if (epoch !== httpEpoch) return;
           renderScanOptions(sc.aps || []);
           $('setup-msg').textContent = 'Loaded active settings via Watch HTTP Portal.';
         } else {
@@ -948,6 +970,7 @@
     }
 
     async function refreshTelemetry() {
+      const epoch = httpEpoch;
       try {
         if (serialPort) {
           const st = await sendSerialCmd({ cmd: 'get_status' });
@@ -961,13 +984,14 @@
             httpFetchJson(httpBase + '/api/status'),
             httpFetchJson(httpBase + '/api/logs')
           ]);
+          if (serialPort || epoch !== httpEpoch) return;
           updateTelemetryUi(st);
           if (lg && lg.logs) {
             $('live-logs').textContent = lg.logs.join('\n') || '(ring log empty)';
           }
         }
       } catch (e) {
-        appendLogLine('[hub] refresh error: ' + e.message);
+        if (epoch === httpEpoch) appendLogLine('[hub] refresh error: ' + e.message);
       }
     }
 
