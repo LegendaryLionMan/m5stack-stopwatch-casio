@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v1.1.4] - 2026-12-22
+
+### Changed
+- fix(setup): strict setup JSON parsing and hotspot 401/403 recovery (#13)
+
 ## [v1.1.3] - 2026-12-22
 
 - Add optional, release-verified sharing drafts for GitHub, M5Burner, M5Ware, Hackaday and LVGL. Keep distribution manual.
