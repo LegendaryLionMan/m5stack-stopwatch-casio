@@ -15,6 +15,7 @@ Run `python tools/project.py doctor`, `python -B -m unittest discover -s "03. Te
 
 | Date | Scope | Result |
 | --- | --- | --- |
+| 2026-12-22 | Strict setup JSON (`src/watch/setup_json.h`) & hotspot 401/403 recovery (`quick-reference.html`) | Passed 27/27 native QA tests + deterministic screenshots, 86 host tests (3 template-only skips), companion Playwright test (`03. Testing/companion/hotspot.test.cjs`), both ESP32 builds, firmware budget (`24.2%` Flash / `17.0%` DRAM), and `COM3` hardware checks (strict JSON/trailing garbage/embedded NUL & CR, secret masking, 5 mode cycles, SoftAP on/off reconciliation, cold reboot `rtc_utc=true`, and release restore with `250K` DRAM / `5958K` PSRAM). Wi-Fi AP unreachable (`reason=201`), so live SNTP/weather fetch was skipped in this run. |
 
 ## VIS-001 · Visual regression checks
 

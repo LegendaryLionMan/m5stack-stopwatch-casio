@@ -13,6 +13,8 @@
 
 #include <ArduinoJson.h>
 
+#include "watch/setup_json.h"
+
 namespace watch {
 namespace {
 
@@ -966,7 +968,7 @@ bool parse_watch_config_json(const char * json, size_t length, WatchConfig * con
         return false;
     }
     JsonDocument doc;
-    if (deserializeJson(doc, json, length) || !doc.is<JsonObject>()) {
+    if (!parse_setup_json(json, length, doc)) {
         set_error(error_out, error_out_size, "invalid_json");
         return false;
     }

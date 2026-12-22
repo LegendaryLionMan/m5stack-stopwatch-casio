@@ -1,0 +1,129 @@
+const assert = require('node:assert/strict');
+const { existsSync } = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright-core');
+
+const watchUrl = 'http://192.168.4.1';
+const ownerHub = pathToFileURL(path.resolve(__dirname, '../../quick-reference.html')).href;
+
+test('the owner hub can reconnect after a rejected hotspot key', async () => {
+  const executablePath = process.env.STOPWATCH_CHROME || [
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe')
+  ].find(candidate => candidate && existsSync(candidate));
+  assert.ok(executablePath, 'Install Chrome or Edge, or set STOPWATCH_CHROME.');
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const requests = [];
+    let currentKey = 'FIRST-KEY';
+    let rejectionStatus = 401;
+    let rejectionError = null;
+    let battery = 67;
+    let pendingOldRequests;
+    await page.route(watchUrl + '/api/**', async route => {
+      const request = route.request();
+      const endpoint = new URL(request.url()).pathname;
+      const token = request.headers()['x-setup-token'];
+      const method = request.method();
+      const headers = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'x-setup-token,content-type',
+        'access-control-allow-methods': 'GET,POST,OPTIONS'
+      };
+      if (method === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      requests.push({ method, endpoint, token });
+      if (pendingOldRequests && token === 'NEW-KEY') await pendingOldRequests;
+      if (token !== currentKey) {
+        const body = rejectionError ? { ok: false, error: rejectionError } : { ok: false };
+        return route.fulfill({ status: rejectionStatus, headers, json: body });
+      }
+      const data = {
+        '/api/status': { ok: true, bat_valid: true, bat_pct: battery, bat_mv: 4000, coredump: true },
+        '/api/config': { ok: true, config: { city: 'TEST' } },
+        '/api/scan': { ok: true, aps: [] },
+        '/api/logs': { ok: true, logs: [`session ${battery}`] },
+        '/api/action': { ok: true }
+      }[endpoint];
+      return route.fulfill({ headers, json: data });
+    });
+    await page.goto(ownerHub);
+
+    const setup = page.getByRole('tab', { name: 'Configure Watch' });
+    const live = page.getByRole('tab', { name: 'Live Status & Logs' });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const connect = async key => {
+      await setup.click();
+      await page.locator('#http-token').fill(key);
+      await page.locator('button[onclick="connectHttp()"]').click();
+    };
+    const waitForText = (id, text) => page.waitForFunction(
+      ([elementId, expected]) => document.getElementById(elementId).textContent.includes(expected),
+      [id, text]
+    );
+
+    await connect(currentKey);
+    await live.click();
+    await waitForText('live-logs', 'session 67');
+    assert.match(await page.locator('#t-bat').textContent(), /^67%/);
+
+    currentKey = 'NEW-KEY';
+    battery = 82;
+    await button('Refresh Telemetry & Logs').click();
+    await waitForText('conn-badge', 'Not connected');
+    assert.equal(await page.locator('#http-token').inputValue(), '');
+    assert.equal(await page.locator('#t-bat').textContent(), '--');
+    assert.match(await page.locator('#live-logs').textContent(), /Enter the Setup Key/);
+    assert.equal(await page.locator('#btn-erase-core').isVisible(), false);
+
+    const requestCount = requests.length;
+    await button('Test Beep').click();
+    await setup.click();
+    await button('Save Directly to Watch').click();
+    assert.equal(requests.length, requestCount);
+    assert.equal(await page.locator('#header-preview').isVisible(), true);
+
+    rejectionStatus = 403;
+    rejectionError = 'ap_only';
+    await connect('KEEP-THIS-KEY');
+    await waitForText('setup-msg', 'SoftAP');
+    assert.equal(await page.locator('#http-token').inputValue(), 'KEEP-THIS-KEY');
+
+    rejectionError = null;
+    await connect('WRONG-KEY');
+    await page.waitForFunction(() => document.getElementById('http-token').value === '');
+    await connect(currentKey);
+    await live.click();
+    await waitForText('live-logs', 'session 82');
+    await button('Test Beep').click();
+    await waitForText('setup-msg', 'Sent watch command: beep');
+    assert.ok(requests.some(request =>
+      request.endpoint === '/api/action' && request.method === 'POST' && request.token === currentKey
+    ));
+
+    let releaseOldRequests;
+    pendingOldRequests = new Promise(resolve => { releaseOldRequests = resolve; });
+    const oldRequest = page.waitForRequest(request =>
+      request.url() === watchUrl + '/api/status' && request.headers()['x-setup-token'] === currentKey
+    );
+    await button('Refresh Telemetry & Logs').click();
+    await oldRequest;
+    currentKey = 'NEXT-KEY';
+    battery = 91;
+    await connect(currentKey);
+    await live.click();
+    await waitForText('live-logs', 'session 91');
+    const lateRejection = page.waitForResponse(response => response.status() === 403);
+    releaseOldRequests();
+    await lateRejection;
+    assert.match(await page.locator('#conn-badge').textContent(), /^HTTP/);
+    assert.match(await page.locator('#t-bat').textContent(), /^91%/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
